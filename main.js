@@ -1,0 +1,230 @@
+'use strict';
+// MonitorForge main process (A.R.J). Least-privilege IPC, no shell, tracked children.
+const { app, BrowserWindow, ipcMain, shell, Notification, dialog } = require('electron');
+const fs = require('fs');
+const fsp = require('fs/promises');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+const core = require('./core');
+
+const children = new Set();
+let win = null;
+let prevCpu = null, prevNet = null, prevNetAt = 0, prevProcTicks = new Map(), prevProcAt = 0;
+let settings = core.validateSettings(null);
+let lastFired = {};
+const alertLog = [];
+
+function settingsPath() { return path.join(app.getPath('userData'), 'settings.json'); }
+async function loadSettings() {
+  try { settings = core.validateSettings(JSON.parse(await fsp.readFile(settingsPath(), 'utf8'))); }
+  catch { settings = core.validateSettings(null); }
+  return settings;
+}
+async function saveSettings(next) {
+  settings = core.validateSettings(next);
+  await fsp.mkdir(path.dirname(settingsPath()), { recursive: true });
+  const tmp = settingsPath() + '.tmp';
+  await fsp.writeFile(tmp, JSON.stringify(settings, null, 2), { mode: 0o600 });
+  await fsp.rename(tmp, settingsPath());
+  return settings;
+}
+function scannerPath() {
+  const packaged = process.resourcesPath && path.join(process.resourcesPath, 'monitorforge-proc');
+  if (packaged && fs.existsSync(packaged)) return packaged;
+  const local = path.join(__dirname, 'bin', 'monitorforge-proc');
+  return fs.existsSync(local) ? local : null;
+}
+function run(cmd, args, timeoutMs = 15000) {
+  return new Promise(resolve => {
+    let out = '', err = '', done = false, child;
+    try { child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch (e) { return resolve({ code: -1, out, err: String(e) }); }
+    children.add(child);
+    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, timeoutMs);
+    child.stdout.on('data', d => { if (out.length < 8_000_000) out += d; });
+    child.stderr.on('data', d => { if (err.length < 100_000) err += d; });
+    child.on('error', e => finish(-1, String(e)));
+    child.on('close', code => finish(code == null ? -1 : code));
+    function finish(code, e) {
+      if (done) return; done = true;
+      clearTimeout(timer); children.delete(child);
+      resolve({ code, out, err: e || err });
+    }
+  });
+}
+async function readText(p) { try { return await fsp.readFile(p, 'utf8'); } catch { return ''; } }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function snapshot() {
+  let cpu = core.parseCpuStat(await readText('/proc/stat'));
+  if (!prevCpu) { // first sample: brief delta so first paint is real, not 0
+    const a = cpu; await sleep(200);
+    cpu = core.parseCpuStat(await readText('/proc/stat'));
+    prevCpu = a;
+  }
+  const cpuPercent = core.cpuPercent(prevCpu.total, cpu.total);
+  const cores = core.perCorePercents(prevCpu, cpu);
+  prevCpu = cpu;
+  const mem = core.parseMeminfo(await readText('/proc/meminfo'));
+  const netNow = core.parseNetDev(await readText('/proc/net/dev'));
+  const now = Date.now();
+  const nets = prevNet ? core.netRates(prevNet, netNow, (now - prevNetAt) / 1000)
+    : netNow.map(r => ({ ...r, rxRate: 0, txRate: 0 }));
+  prevNet = netNow; prevNetAt = now;
+  const physical = nets.filter(n => n.iface !== 'lo');
+  const df = await run('df', ['-P', '-B1'], 8000);
+  const disks = core.parseDf(df.out);
+  const rootDisk = disks.find(d => d.mount === '/') || disks[0] || { percent: 0 };
+  let batteryPercent = null, charging = false, tempC = null;
+  try {
+    for (const name of await fsp.readdir('/sys/class/power_supply')) {
+      const base = `/sys/class/power_supply/${name}`;
+      if ((await readText(`${base}/type`)).trim() !== 'Battery') continue;
+      batteryPercent = Number((await readText(`${base}/capacity`)).trim()) || null;
+      charging = /Charging|Full/.test(await readText(`${base}/status`));
+    }
+  } catch {}
+  try {
+    for (const name of await fsp.readdir('/sys/class/thermal')) {
+      if (!name.startsWith('thermal_zone')) continue;
+      const v = Number((await readText(`/sys/class/thermal/${name}/temp`)).trim());
+      if (v > 0 && v < 200000) tempC = Math.max(tempC || 0, Math.round(v / 100) / 10);
+    }
+  } catch {}
+  const pretty = ((await readText('/etc/os-release')).match(/^PRETTY_NAME="?([^"\n]+)/m) || [])[1] || 'Linux';
+  const load = os.loadavg();
+  const data = {
+    at: now, hostname: os.hostname(), osName: pretty, kernel: os.release(), arch: os.arch(),
+    cpuModel: ((os.cpus()[0] || {}).model || 'CPU').slice(0, 120), coresCount: os.cpus().length,
+    cpuPercent, cores, memTotal: mem.total, memUsed: mem.used, memAvailable: mem.available,
+    memCached: mem.cached, memPercent: mem.percent,
+    swapTotal: mem.swapTotal, swapUsed: mem.swapUsed,
+    swapPercent: mem.swapTotal ? Math.round(1000 * mem.swapUsed / mem.swapTotal) / 10 : 0,
+    load, uptimeSec: Math.floor(os.uptime()), disks, diskPercent: rootDisk.percent,
+    nets: physical, rxRate: physical.reduce((a, n) => a + n.rxRate, 0),
+    txRate: physical.reduce((a, n) => a + n.txRate, 0),
+    batteryPercent, charging, tempC, user: os.userInfo().username, uid: process.getuid ? process.getuid() : null,
+    scanner: scannerPath() ? 'rust' : 'fallback',
+  };
+  data.health = core.healthScore({ ...data, cores: data.coresCount, load1: load[0] });
+  const res = core.evaluateAlerts(data, settings, lastFired, now);
+  lastFired = res.lastFired;
+  for (const ev of res.events) {
+    alertLog.unshift(ev); if (alertLog.length > 100) alertLog.length = 100;
+    if (settings.notifications && Notification.isSupported()) {
+      try { new Notification({ title: 'MonitorForge alert', body: ev.message }).show(); } catch {}
+    }
+  }
+  data.newAlerts = res.events;
+  data.alertLog = alertLog.slice(0, 50);
+  return data;
+}
+
+async function processesJs() {
+  const rows = [];
+  let names = [];
+  try { names = await fsp.readdir('/proc'); } catch { return rows; }
+  const pids = names.filter(n => /^\d+$/.test(n)).slice(0, 8192);
+  await Promise.all(pids.map(async name => {
+    const base = `/proc/${name}`;
+    const [stat, status, cmd] = await Promise.all([
+      readText(`${base}/stat`), readText(`${base}/status`), readText(`${base}/cmdline`)]);
+    const p = core.parseProcStat(stat); if (!p) return;
+    const st = core.parseProcStatus(status);
+    rows.push({ pid: p.pid, comm: p.comm, state: p.state, ppid: p.ppid,
+      ticks: p.utime + p.stime, threads: p.threads,
+      rss: st.vmRss || p.rssPages * 4096, uid: st.uid, cmdline: core.cleanCmdline(cmd) });
+  }));
+  return rows;
+}
+async function processes() {
+  let rows = null, engine = 'fallback';
+  const bin = scannerPath();
+  if (bin) {
+    const r = await run(bin, [], 15000);
+    if (r.code === 0 && r.out.trim()) {
+      const parsed = r.out.trim().split('\n').map(l => { try { return JSON.parse(l); } catch { return null; } })
+        .filter(x => x && Number.isInteger(x.pid) && x.pid > 0).slice(0, 8192);
+      if (parsed.length) { rows = parsed; engine = 'rust'; }
+    }
+  }
+  if (!rows) rows = await processesJs();
+  const now = Date.now();
+  const dt = prevProcAt ? (now - prevProcAt) / 1000 : 0;
+  const memTotal = os.totalmem() || 1;
+  const out = rows.map(r => ({
+    pid: r.pid, comm: String(r.comm || '').slice(0, 128), state: String(r.state || '?').slice(0, 2),
+    ppid: Number(r.ppid) || 0, threads: Number(r.threads) || 0, rss: Number(r.rss) || 0,
+    uid: r.uid == null ? null : Number(r.uid),
+    cmdline: core.cleanCmdline(r.cmdline || ''),
+    cpuPercent: dt ? core.processCpuPercent(prevProcTicks.get(r.pid) ?? r.ticks, r.ticks, dt) : 0,
+    memPercent: Math.round(1000 * (Number(r.rss) || 0) / memTotal) / 10,
+    mine: r.uid != null && process.getuid && Number(r.uid) === process.getuid(),
+  }));
+  prevProcTicks = new Map(rows.map(r => [r.pid, r.ticks]));
+  prevProcAt = now;
+  return { at: now, engine, total: out.length, rows: core.sortProcesses(out, 'cpu', -1) };
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1220, height: 820, minWidth: 760, minHeight: 560,
+    backgroundColor: '#0a0a0c', title: 'MonitorForge',
+    icon: path.join(__dirname, 'icon-512.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  win.removeMenu();
+  win.loadFile(path.join(__dirname, 'index.html'));
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', e => e.preventDefault());
+  win.on('closed', () => { win = null; });
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) app.quit();
+else {
+  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  app.whenReady().then(async () => {
+    await loadSettings();
+    ipcMain.handle('mf:snapshot', () => snapshot());
+    ipcMain.handle('mf:processes', () => processes());
+    ipcMain.handle('mf:settings-get', () => settings);
+    ipcMain.handle('mf:settings-set', (_e, input) => saveSettings(input));
+    ipcMain.handle('mf:kill', (_e, input) => {
+      const v = core.validateKillRequest(input, process.pid);
+      if (!v.ok) return { ok: false, error: v.error };
+      try { process.kill(v.pid, v.signal); return { ok: true, pid: v.pid, signal: v.signal }; }
+      catch (e) {
+        return { ok: false, error: e.code === 'EPERM'
+          ? 'Permission denied. This process belongs to another user; MonitorForge does not use administrator rights.'
+          : e.code === 'ESRCH' ? 'Process no longer exists.' : String(e.message || e) };
+      }
+    });
+    ipcMain.handle('mf:export', async (_e, input) => {
+      const kind = input && input.kind;
+      if (!['csv', 'json'].includes(kind)) return { ok: false, error: 'Invalid export type.' };
+      const history = Array.isArray(input.history) ? input.history.slice(0, 5000)
+        .filter(h => h && Number.isFinite(h.at)).map(h => ({ at: h.at,
+          cpu: core.clamp(h.cpu, 0, 100), mem: core.clamp(h.mem, 0, 100),
+          rx: Math.max(0, Number(h.rx) || 0), tx: Math.max(0, Number(h.tx) || 0) })) : [];
+      const { canceled, filePath } = await dialog.showSaveDialog(win, {
+        title: 'Export MonitorForge history',
+        defaultPath: `monitorforge-history.${kind}`,
+        filters: [{ name: kind.toUpperCase(), extensions: [kind] }],
+      });
+      if (canceled || !filePath) return { ok: false, canceled: true };
+      const body = kind === 'csv' ? core.historyCsv(history)
+        : JSON.stringify({ app: 'MonitorForge', owner: 'A.R.J', exportedAt: new Date().toISOString(), history }, null, 2);
+      await fsp.writeFile(filePath, body, 'utf8');
+      return { ok: true, filePath };
+    });
+    ipcMain.handle('mf:open-github', () => shell.openExternal('https://github.com/ARJ-CODEX'));
+    createWindow();
+    app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+  });
+}
+function killChildren() { for (const c of children) { try { c.kill('SIGKILL'); } catch {} } children.clear(); }
+app.on('before-quit', killChildren);
+app.on('window-all-closed', () => { killChildren(); if (process.platform !== 'darwin') app.quit(); });

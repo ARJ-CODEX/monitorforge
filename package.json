@@ -1,0 +1,91 @@
+{
+  "name": "monitorforge",
+  "version": "1.0.0",
+  "description": "MonitorForge by A.R.J: Ubuntu system monitor with CPU, memory, disk, network, processes, history charts, and alerts.",
+  "main": "main.js",
+  "author": "A.R.J",
+  "private": true,
+  "homepage": "https://github.com/ARJ-CODEX",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/monitorforge.test.mjs",
+    "dist:linux": "electron-builder --linux AppImage deb --x64"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "com.arj.monitorforge",
+    "productName": "MonitorForge",
+    "asar": true,
+    "directories": {
+      "output": "dist"
+    },
+    "extraResources": [
+      {
+        "from": "bin/monitorforge-proc",
+        "to": "monitorforge-proc"
+      }
+    ],
+    "files": [
+      "main.js",
+      "preload.js",
+      "core.js",
+      "index.html",
+      "style.css",
+      "app.js",
+      "guide.js",
+      "icon-192.png",
+      "icon-512.png",
+      "LICENSE",
+      "GUIDE.md"
+    ],
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "MonitorForge-${version}-linux-${arch}.${ext}",
+      "category": "System",
+      "icon": "icon-512.png",
+      "maintainer": "A.R.J <ARJ-CODEX@users.noreply.github.com>",
+      "synopsis": "Ubuntu system monitor by A.R.J.",
+      "description": "MonitorForge by A.R.J: live CPU, memory, disk, network, processes, history charts, and threshold alerts for Ubuntu/Linux. https://github.com/ARJ-CODEX",
+      "desktop": {
+        "entry": {
+          "Name": "MonitorForge",
+          "Comment": "Ubuntu system monitor by A.R.J",
+          "Categories": "System;Utility;Monitor;",
+          "Keywords": "system;monitor;cpu;memory;processes;ubuntu;",
+          "StartupWMClass": "MonitorForge"
+        }
+      },
+      "syncDesktopName": true
+    },
+    "deb": {
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libdrm2",
+        "libgbm1",
+        "libasound2"
+      ]
+    }
+  }
+}

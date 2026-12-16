@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MonitorForge</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <button id="hamburger" class="icon-btn" aria-label="Open navigation menu" aria-expanded="false" aria-controls="drawer">☰</button>
+  <img src="icon-192.png" alt="" class="logo">
+  <div class="titles"><h1>MonitorForge</h1><p id="subtitle">Ubuntu system monitor by A.R.J</p></div>
+  <div class="top-actions">
+    <label class="sr" for="interval">Refresh interval</label>
+    <select id="interval" aria-label="Refresh interval">
+      <option value="1000">1s</option><option value="2000" selected>2s</option>
+      <option value="3000">3s</option><option value="5000">5s</option><option value="10000">10s</option>
+    </select>
+    <button id="pauseBtn" class="btn ghost" aria-pressed="false">Pause</button>
+    <span id="liveDot" class="live" role="status" aria-label="Live sampling"></span>
+  </div>
+</header>
+
+<nav id="drawer" class="drawer" aria-label="Main navigation" hidden>
+  <button class="nav-item" data-view="overview">Overview</button>
+  <button class="nav-item" data-view="processes">Processes</button>
+  <button class="nav-item" data-view="disks">Disks &amp; Network</button>
+  <button class="nav-item" data-view="alerts">Alerts</button>
+  <button class="nav-item" data-view="guide">Guide</button>
+  <button class="nav-item" data-view="settings">Settings</button>
+  <button class="nav-item" data-view="pro">Pro &amp; Sponsor</button>
+  <p class="drawer-foot">FORGE · A.R.J<br><span id="engineNote"></span></p>
+</nav>
+<div id="scrim" class="scrim" hidden></div>
+
+<main id="main" tabindex="-1">
+  <section id="view-overview" class="view">
+    <div class="cards" id="statCards" aria-live="off"></div>
+    <div class="panel">
+      <div class="panel-head"><h2>History</h2>
+        <div class="row-gap">
+          <button class="btn ghost small" id="exportCsv">Export CSV</button>
+          <button class="btn ghost small" id="exportJson">Export JSON</button>
+          <button class="btn ghost small" id="clearHistory">Clear</button>
+        </div></div>
+      <canvas id="chartCpu" height="150" aria-label="CPU and memory history chart" role="img"></canvas>
+      <p class="legend"><span class="sw gold"></span>CPU % <span class="sw red"></span>Memory % <span class="muted" id="chartNote"></span></p>
+      <canvas id="chartNet" height="110" aria-label="Network history chart" role="img"></canvas>
+      <p class="legend"><span class="sw gold"></span>Download <span class="sw red"></span>Upload <span class="muted" id="netNote"></span></p>
+    </div>
+    <div class="grid2">
+      <div class="panel"><h2>Per-core CPU</h2><div id="cores"></div></div>
+      <div class="panel"><h2>Top processes</h2><div id="topProcs"><p class="muted">Loading…</p></div>
+        <button class="btn ghost small" data-goto="processes">All processes</button></div>
+    </div>
+    <p class="muted small" id="sysLine"></p>
+  </section>
+
+  <section id="view-processes" class="view" hidden>
+    <div class="panel">
+      <div class="panel-head"><h2>Processes</h2><span class="muted" id="procCount"></span></div>
+      <div class="row-gap wrap">
+        <input id="procSearch" type="search" placeholder="Search name, command, or PID" aria-label="Search processes">
+        <label class="check"><input type="checkbox" id="mineOnly"> My processes only</label>
+        <button class="btn ghost small" id="refreshProcs">Refresh now</button>
+      </div>
+      <div class="table-wrap"><table id="procTable">
+        <thead><tr>
+          <th><button class="th-btn" data-sort="name">Name</button></th>
+          <th><button class="th-btn" data-sort="pid">PID</button></th>
+          <th><button class="th-btn" data-sort="cpu">CPU %</button></th>
+          <th><button class="th-btn" data-sort="memory">Memory</button></th>
+          <th>State</th><th><button class="th-btn" data-sort="threads">Threads</button></th><th>Owner</th>
+        </tr></thead><tbody id="procBody"></tbody>
+      </table></div>
+      <p class="muted small">Select a process for detail. Ending a process always asks for explicit confirmation first.</p>
+    </div>
+    <div class="panel" id="procDetail" hidden></div>
+  </section>
+
+  <section id="view-disks" class="view" hidden>
+    <div class="panel"><h2>Disks</h2><div id="diskList"></div></div>
+    <div class="panel"><h2>Network interfaces</h2><div id="netList"></div></div>
+  </section>
+
+  <section id="view-alerts" class="view" hidden>
+    <div class="panel"><h2>Alert thresholds</h2><div id="thresholds"></div>
+      <p class="muted small">An alert fires when a value reaches its threshold, at most once per type every five minutes.</p>
+      <button class="btn primary" id="saveThresholds">Save thresholds</button>
+      <span id="thresholdMsg" role="status"></span></div>
+    <div class="panel"><h2>Alert history</h2><div id="alertHistory"><p class="muted">No alerts yet.</p></div></div>
+  </section>
+
+  <section id="view-guide" class="view" hidden>
+    <div class="panel"><h2>Guide</h2><div id="guideBody"></div></div>
+  </section>
+
+  <section id="view-settings" class="view" hidden>
+    <div class="panel"><h2>Settings</h2>
+      <label class="check block"><input type="checkbox" id="optMotion"> Reduce motion</label>
+      <label class="check block"><input type="checkbox" id="optNotify"> Desktop notifications for alerts</label>
+      <p class="muted small">Settings are stored only on this device. MonitorForge sends no data over the network.</p>
+      <button class="btn primary" id="saveSettings">Save settings</button>
+      <span id="settingsMsg" role="status"></span></div>
+  </section>
+
+  <section id="view-pro" class="view" hidden>
+    <div class="panel"><h2>Pro &amp; Sponsor</h2>
+      <p>MonitorForge is fully usable in this release. A Pro tier and sponsorship path are planned architecture only: there is no checkout, no wallet address, and nothing to pay here yet.</p>
+      <p class="muted">When A.R.J publishes official Pro or sponsor details, they will appear in an update and in the project repository. Do not send payment to any address claiming to represent MonitorForge unless it is published there.</p>
+      <button class="btn ghost" id="githubBtn">Open A.R.J on GitHub</button></div>
+  </section>
+</main>
+
+<div id="modalWrap" class="modal-wrap" hidden>
+  <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="modalTitle" aria-describedby="modalBody">
+    <h2 id="modalTitle">Confirm</h2><p id="modalBody"></p>
+    <label class="check block"><input type="checkbox" id="modalCheck"> I understand and want to continue.</label>
+    <div class="row-gap end">
+      <button class="btn ghost" id="modalCancel">Cancel</button>
+      <button class="btn danger" id="modalConfirm" disabled>End process</button>
+    </div>
+  </div>
+</div>
+<div id="toast" class="toast" role="status" hidden></div>
+
+<script src="guide.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

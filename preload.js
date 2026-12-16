@@ -1,0 +1,11 @@
+'use strict';
+const { contextBridge, ipcRenderer } = require('electron');
+contextBridge.exposeInMainWorld('monitorForge', {
+  snapshot: () => ipcRenderer.invoke('mf:snapshot'),
+  processes: () => ipcRenderer.invoke('mf:processes'),
+  settingsGet: () => ipcRenderer.invoke('mf:settings-get'),
+  settingsSet: s => ipcRenderer.invoke('mf:settings-set', s),
+  kill: (pid, signal, confirmed) => ipcRenderer.invoke('mf:kill', { pid, signal, confirmed }),
+  exportHistory: (kind, history) => ipcRenderer.invoke('mf:export', { kind, history }),
+  openGithub: () => ipcRenderer.invoke('mf:open-github'),
+});
