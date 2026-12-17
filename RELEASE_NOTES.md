@@ -1,3 +1,22 @@
+# MonitorForge 1.0.1
+
+Back-law release by A.R.J. Native Linux desktop application: AppImage and
+.deb (x64), unsigned; verify downloads against SHA256SUMS.
+
+- Closing the window now asks Stay / Exit first, with stronger wording when
+  unsaved changes or a running operation would be lost.
+- Internal Back/navigation is immediate unless unsaved data or a running
+  operation is at stake, then it asks with clear Keep/Discard options.
+- A confirmed exit runs cleanup and waits for helper processes to end, so
+  no zombie or orphaned processes remain. Saved data and settings are
+  preserved.
+
+- Similar-bugs audit fixes: CPU/memory/disk/core bars now render at their real width under the strict CSP (CSSOM custom property, no inline styles), helper processes are killed as a whole process group so no grandchild can hang sampling or outlive the app, a refresh requested while busy is queued instead of dropped, and settings saves use unique exclusive temp files.
+
+- Permanent-test audit: sampling now coalesces in the main process, process/display caps report truncation, and periodic refresh preserves keyboard focus.
+
+---
+
 # MonitorForge 1.0.0 — Release Notes
 
 Owner: A.R.J · Brand: FORGE · Platform: Ubuntu/Linux (x64), native installable packages only.

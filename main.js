@@ -1,11 +1,13 @@
 'use strict';
 // MonitorForge main process (A.R.J). Least-privilege IPC, no shell, tracked children.
 const { app, BrowserWindow, ipcMain, shell, Notification, dialog } = require('electron');
+const { installBackLaw, killChildrenAndWait, waitUntil } = require('./back-law');
 const fs = require('fs');
 const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const crypto = require('crypto');
+const { runChild, killChildTree } = require('./run-child');
 const core = require('./core');
 
 const children = new Set();
@@ -24,9 +26,13 @@ async function loadSettings() {
 async function saveSettings(next) {
   settings = core.validateSettings(next);
   await fsp.mkdir(path.dirname(settingsPath()), { recursive: true });
-  const tmp = settingsPath() + '.tmp';
-  await fsp.writeFile(tmp, JSON.stringify(settings, null, 2), { mode: 0o600 });
-  await fsp.rename(tmp, settingsPath());
+  // Unique temp file per save: concurrent saves (or a planted symlink at a
+  // fixed temp name) can never overwrite each other's pending record.
+  const tmp = `${settingsPath()}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    await fsp.writeFile(tmp, JSON.stringify(settings, null, 2), { mode: 0o600, flag: 'wx' });
+    await fsp.rename(tmp, settingsPath());
+  } catch (e) { await fsp.rm(tmp, { force: true }).catch(() => {}); throw e; }
   return settings;
 }
 function scannerPath() {
@@ -36,27 +42,19 @@ function scannerPath() {
   return fs.existsSync(local) ? local : null;
 }
 function run(cmd, args, timeoutMs = 15000) {
-  return new Promise(resolve => {
-    let out = '', err = '', done = false, child;
-    try { child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] }); }
-    catch (e) { return resolve({ code: -1, out, err: String(e) }); }
-    children.add(child);
-    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, timeoutMs);
-    child.stdout.on('data', d => { if (out.length < 8_000_000) out += d; });
-    child.stderr.on('data', d => { if (err.length < 100_000) err += d; });
-    child.on('error', e => finish(-1, String(e)));
-    child.on('close', code => finish(code == null ? -1 : code));
-    function finish(code, e) {
-      if (done) return; done = true;
-      clearTimeout(timer); children.delete(child);
-      resolve({ code, out, err: e || err });
-    }
-  });
+  return runChild(cmd, args, { timeoutMs, children, maxOut: 8_000_000, maxErr: 100_000 });
 }
 async function readText(p) { try { return await fsp.readFile(p, 'utf8'); } catch { return ''; } }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-async function snapshot() {
+let snapshotInFlight = null, processesInFlight = null;
+function snapshot() {
+  // Main-process single-flight: concurrent IPC calls share one sample so
+  // prevCpu/prevNet deltas can never be interleaved by two samplers.
+  if (!snapshotInFlight) snapshotInFlight = snapshotOnce().finally(() => { snapshotInFlight = null; });
+  return snapshotInFlight;
+}
+async function snapshotOnce() {
   let cpu = core.parseCpuStat(await readText('/proc/stat'));
   if (!prevCpu) { // first sample: brief delta so first paint is real, not 0
     const a = cpu; await sleep(200);
@@ -125,7 +123,9 @@ async function processesJs() {
   const rows = [];
   let names = [];
   try { names = await fsp.readdir('/proc'); } catch { return rows; }
-  const pids = names.filter(n => /^\d+$/.test(n)).slice(0, 8192);
+  const allPids = names.filter(n => /^\d+$/.test(n));
+  const pids = allPids.slice(0, 8192);
+  processesJs.truncated = allPids.length > pids.length;
   await Promise.all(pids.map(async name => {
     const base = `/proc/${name}`;
     const [stat, status, cmd] = await Promise.all([
@@ -138,14 +138,21 @@ async function processesJs() {
   }));
   return rows;
 }
-async function processes() {
+function processes() {
+  if (!processesInFlight) processesInFlight = processesOnce().finally(() => { processesInFlight = null; });
+  return processesInFlight;
+}
+async function processesOnce() {
+  processesJs.truncated = false;
   let rows = null, engine = 'fallback';
   const bin = scannerPath();
   if (bin) {
     const r = await run(bin, [], 15000);
     if (r.code === 0 && r.out.trim()) {
       const parsed = r.out.trim().split('\n').map(l => { try { return JSON.parse(l); } catch { return null; } })
-        .filter(x => x && Number.isInteger(x.pid) && x.pid > 0).slice(0, 8192);
+        .filter(x => x && Number.isInteger(x.pid) && x.pid > 0);
+      var rustTruncated = parsed.length > 8192;
+      parsed.splice(8192);
       if (parsed.length) { rows = parsed; engine = 'rust'; }
     }
   }
@@ -164,9 +171,27 @@ async function processes() {
   }));
   prevProcTicks = new Map(rows.map(r => [r.pid, r.ticks]));
   prevProcAt = now;
-  return { at: now, engine, total: out.length, rows: core.sortProcesses(out, 'cpu', -1) };
+  return { at: now, engine, total: out.length,
+    truncated: Boolean(rustTruncated || processesJs.truncated),
+    rows: core.sortProcesses(out, 'cpu', -1) };
 }
 
+/* Back law (2026-12-17): closing the window asks Stay / Exit first,
+   with stronger wording while work is running; a confirmed exit runs
+   cleanup and waits for it, leaving no zombie processes. */
+let backLawBusy = 0;
+function backLawTrack(fn) {
+  backLawBusy++;
+  return Promise.resolve().then(fn).finally(() => { backLawBusy--; });
+}
+const backLaw = installBackLaw({
+  app, dialog, ipcMain, appName: 'MonitorForge',
+  runningDetail: 'A system tool is still running.',
+  getRunning: () => children.size > 0,
+  cleanup: async () => {
+    await killChildrenAndWait(children);
+  },
+});
 function createWindow() {
   win = new BrowserWindow({
     width: 1220, height: 820, minWidth: 760, minHeight: 560,
@@ -176,6 +201,7 @@ function createWindow() {
       contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.removeMenu();
+  backLaw.guard(win);
   win.loadFile(path.join(__dirname, 'index.html'));
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', e => e.preventDefault());
@@ -225,6 +251,6 @@ else {
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   });
 }
-function killChildren() { for (const c of children) { try { c.kill('SIGKILL'); } catch {} } children.clear(); }
+function killChildren() { for (const c of children) killChildTree(c, 'SIGKILL'); children.clear(); }
 app.on('before-quit', killChildren);
 app.on('window-all-closed', () => { killChildren(); if (process.platform !== 'darwin') app.quit(); });

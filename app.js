@@ -1,10 +1,19 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const api = window.monitorForge;
-let settings = null, timer = null, paused = false, busy = false;
-let history = [], lastSnap = null, procRows = [], procEngine = '';
+let settings = null, timer = null, paused = false, busy = false, refreshQueued = false;
+let history = [], lastSnap = null, procRows = [], procEngine = '', procTruncated = false;
 let sortKey = 'cpu', sortDir = -1, selectedPid = null, pendingKill = null;
 let currentView = 'overview';
+/* CSP style-src 'self' blocks inline style attributes, so bar widths are
+   carried in data-pct and applied through CSSOM as a custom property. */
+function paintBars() {
+  document.querySelectorAll('[data-pct]').forEach(el => {
+    const v = Math.min(100, Math.max(0, Number(el.dataset.pct) || 0));
+    el.style.setProperty('--pct', `${v}%`);
+  });
+}
+new MutationObserver(paintBars).observe(document.documentElement, { childList: true, subtree: true });
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
@@ -61,7 +70,7 @@ document.addEventListener('keydown', e => {
 function card(label, value, sub, percent, invert) {
   const hot = invert ? percent < 50 : percent >= 90;
   const bar = percent == null ? '' :
-    `<div class="bar${hot ? ' hot' : ''}"><i style="width:${Math.min(100, Math.max(0, percent))}%"></i></div>`;
+    `<div class="bar${hot ? ' hot' : ''}"><i data-pct="${Math.min(100, Math.max(0, percent))}"></i></div>`;
   return `<div class="card"><div class="label">${esc(label)}</div><div class="value">${esc(value)}</div>
     <div class="sub">${esc(sub)}</div>${bar}</div>`;
 }
@@ -81,7 +90,7 @@ function renderSnap(s) {
   ].join('');
   $('cores').innerHTML = (s.cores || []).map(c =>
     `<div class="core-row"><span>${esc(c.name)}</span>
-     <div class="bar${c.percent >= 90 ? ' hot' : ''}"><i style="width:${c.percent}%"></i></div>
+     <div class="bar${c.percent >= 90 ? ' hot' : ''}"><i data-pct="${c.percent}"></i></div>
      <span>${c.percent}%</span></div>`).join('') || '<p class="muted">Per-core data unavailable.</p>';
   $('sysLine').textContent =
     `${s.cpuModel} · kernel ${s.kernel} · ${s.arch} · swap ${fmtBytes(s.swapUsed)} of ${fmtBytes(s.swapTotal)} · cached ${fmtBytes(s.memCached)} · user ${s.user}`;
@@ -94,7 +103,7 @@ function renderDisks(s) {
   $('diskList').innerHTML = (s.disks || []).map(d =>
     `<div class="list-row"><div class="grow"><strong>${esc(d.mount)}</strong>
      <div class="muted small">${esc(d.filesystem)} · ${fmtBytes(d.used)} used · ${fmtBytes(d.avail)} available of ${fmtBytes(d.total)}</div>
-     <div class="bar${d.percent >= 90 ? ' hot' : ''}"><i style="width:${d.percent}%"></i></div></div>
+     <div class="bar${d.percent >= 90 ? ' hot' : ''}"><i data-pct="${d.percent}"></i></div></div>
      <strong>${d.percent}%</strong></div>`).join('') || '<p class="muted">No filesystems reported.</p>';
   $('netList').innerHTML = (s.nets || []).map(n =>
     `<div class="list-row"><div class="grow"><strong>${esc(n.iface)}</strong>
@@ -154,9 +163,26 @@ function visibleProcs() {
   });
   return rows;
 }
+/* Periodic rerenders must not destroy keyboard focus: capture the focused
+   row/button identity before rebuilding and restore it afterwards. */
+function captureFocus(container) {
+  const a = document.activeElement;
+  if (!a || !container.contains(a)) return null;
+  if (a.dataset && a.dataset.pid) return { sel: `tr[data-pid="${a.dataset.pid}"]` };
+  if (a.id) return { sel: '#' + a.id };
+  return null;
+}
+function restoreFocus(container, saved) {
+  if (!saved) return;
+  const next = container.querySelector(saved.sel);
+  if (next) next.focus({ preventScroll: true });
+}
 function renderProcs() {
+  const savedFocus = captureFocus($('procBody'));
   const rows = visibleProcs();
-  $('procCount').textContent = `${rows.length} of ${procRows.length} processes · ${procEngine} scanner`;
+  $('procCount').textContent = `${rows.length} of ${procRows.length} processes · ${procEngine} scanner` +
+    (procTruncated ? ' · list truncated at 8192 processes' : '') +
+    (rows.length > 300 ? ' · showing first 300' : '');
   $('procBody').innerHTML = rows.slice(0, 300).map(r =>
     `<tr data-pid="${r.pid}" tabindex="0" class="${r.pid === selectedPid ? 'selected' : ''}"
        aria-label="Process ${esc(r.comm)} PID ${r.pid}">
@@ -176,16 +202,18 @@ function renderProcs() {
     `<div class="list-row"><div class="grow"><strong>${esc(r.comm)}</strong>
      <span class="muted small">PID ${r.pid} · ${fmtBytes(r.rss)}</span></div><strong>${r.cpuPercent}%</strong></div>`).join('')
     || '<p class="muted">No process data yet.</p>';
+  restoreFocus($('procBody'), savedFocus);
   if (selectedPid != null) renderDetail();
 }
 function selectProc(pid) { selectedPid = pid; renderProcs(); }
 function renderDetail() {
   const r = procRows.find(x => x.pid === selectedPid);
   const el = $('procDetail');
-  if (!r) { el.hidden = true; return; }
+  if (!r) { el.hidden = true; delete el.dataset.sig; return; }
   el.hidden = false;
-  el.innerHTML = `<h2>${esc(r.comm)} <span class="muted">PID ${r.pid}</span></h2>
-    <p class="muted" style="overflow-wrap:anywhere">${esc(r.cmdline || '(no command line)')}</p>
+  const savedFocus = captureFocus(el);
+  const html = `<h2>${esc(r.comm)} <span class="muted">PID ${r.pid}</span></h2>
+    <p class="muted overflow-any">${esc(r.cmdline || '(no command line)')}</p>
     <p>State: ${esc(STATE[r.state] || r.state)} · Parent PID: ${r.ppid} · Threads: ${r.threads} ·
        CPU: ${r.cpuPercent}% · Memory: ${fmtBytes(r.rss)} (${r.memPercent}%) ·
        Owner: ${r.mine ? 'you' : 'uid ' + (r.uid == null ? 'unknown' : r.uid)}</p>
@@ -195,9 +223,13 @@ function renderDetail() {
       <button class="btn ghost" id="detailClose">Close</button>
     </div>
     <p class="muted small">Both actions open a confirmation dialog. Nothing is sent until you confirm there.</p>`;
+  if (el.dataset.sig === html) return; // unchanged: keep DOM, focus and clicks
+  el.dataset.sig = html;
+  el.innerHTML = html;
+  restoreFocus(el, savedFocus);
   $('killTerm').addEventListener('click', () => askKill(r, 'SIGTERM'));
   $('killKill').addEventListener('click', () => askKill(r, 'SIGKILL'));
-  $('detailClose').addEventListener('click', () => { selectedPid = null; el.hidden = true; renderProcs(); });
+  $('detailClose').addEventListener('click', () => { selectedPid = null; el.hidden = true; delete el.dataset.sig; renderProcs(); });
 }
 function askKill(r, signal) {
   pendingKill = { pid: r.pid, signal, comm: r.comm };
@@ -224,7 +256,7 @@ $('modalConfirm').addEventListener('click', async () => {
   closeModal();
   const res = await api.kill(pid, signal, true);
   toast(res.ok ? `${signal} sent to ${comm} (PID ${pid}).` : res.error);
-  setTimeout(refresh, 600);
+  setTimeout(() => refresh(true), 600);
 });
 $('procSearch').addEventListener('input', renderProcs);
 $('mineOnly').addEventListener('change', renderProcs);
@@ -302,16 +334,20 @@ $('guideBody').innerHTML = (window.MF_GUIDE || []).map(([t, b]) =>
   `<div class="guide-item"><h3>${esc(t)}</h3><p>${esc(b)}</p></div>`).join('');
 
 /* Sampling loop: one timer, cleared on pause/interval change/unload. */
-async function refresh() {
-  if (busy || paused) return;
+async function refresh(force = false) {
+  if (busy) { refreshQueued = true; return; }
+  if (paused && !force) return;
   busy = true;
   try {
     const [snap, procs] = await Promise.all([api.snapshot(), api.processes()]);
     renderSnap(snap);
-    procRows = procs.rows; procEngine = procs.engine;
+    procRows = procs.rows; procEngine = procs.engine; procTruncated = !!procs.truncated;
     renderProcs();
   } catch (e) { toast('Sampling failed: ' + (e.message || e)); }
-  finally { busy = false; }
+  finally {
+    busy = false;
+    if (refreshQueued) { refreshQueued = false; refresh(force); }
+  }
 }
 function restartTimer() {
   if (timer) { clearInterval(timer); timer = null; }
@@ -330,3 +366,93 @@ window.addEventListener('resize', () => { if (currentView === 'overview') drawCh
   await refresh();
   restartTimer();
 })();
+
+/* ---------- Back law (2026-12-17) ----------
+   Internal Back/navigation is immediate unless unsaved changes or a running
+   operation would be lost; then a clear Keep/Discard (or Stay/Cancel)
+   choice is shown. The renderer also reports dirty/running state to the
+   main process, which asks Stay / Exit before the window closes. */
+function backLawConfirm({ title, body, keepLabel = 'Keep editing', discardLabel = 'Discard' }) {
+  return new Promise(resolve => {
+    const overlay = document.createElement('div');
+    overlay.setAttribute('role', 'alertdialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', title);
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;display:flex;' +
+      'align-items:center;justify-content:center;padding:18px;box-sizing:border-box;' +
+      'background:rgba(0,0,0,.72)';
+    const card = document.createElement('div');
+    card.style.cssText = 'box-sizing:border-box;width:min(440px,92vw);max-height:88vh;overflow:auto;' +
+      'background:linear-gradient(160deg,#1c1a17,#0a0a0c 55%);color:#f5efe2;' +
+      'border:1px solid #e8b33c;border-radius:16px;padding:22px;' +
+      'box-shadow:0 18px 50px rgba(0,0,0,.65),inset 0 1px 0 rgba(255,255,255,.14);' +
+      'font:15px/1.5 system-ui,sans-serif';
+    const h = document.createElement('h2');
+    h.textContent = title;
+    h.style.cssText = 'margin:0 0 10px;font-size:19px;color:#ffd977;overflow-wrap:anywhere';
+    const p = document.createElement('p');
+    p.textContent = body;
+    p.style.cssText = 'margin:0 0 18px;color:#e8e0cd;overflow-wrap:anywhere';
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap';
+    const keep = document.createElement('button');
+    keep.type = 'button'; keep.textContent = keepLabel;
+    keep.style.cssText = 'min-height:44px;padding:10px 18px;border-radius:10px;cursor:pointer;' +
+      'background:transparent;color:#ffd977;border:1px solid #e8b33c;font:inherit;font-weight:600';
+    const discard = document.createElement('button');
+    discard.type = 'button'; discard.textContent = discardLabel;
+    discard.style.cssText = 'min-height:44px;padding:10px 18px;border-radius:10px;cursor:pointer;' +
+      'background:linear-gradient(160deg,#ff4d55,#b3001b);color:#fff;border:1px solid #ff8a90;' +
+      'font:inherit;font-weight:700;box-shadow:inset 0 1px 0 rgba(255,255,255,.35)';
+    const done = value => {
+      document.removeEventListener('keydown', onKey, true);
+      overlay.remove();
+      resolve(value);
+    };
+    const onKey = e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); }
+    };
+    document.addEventListener('keydown', onKey, true);
+    keep.addEventListener('click', () => done(false));
+    discard.addEventListener('click', () => done(true));
+    overlay.addEventListener('click', e => { if (e.target === overlay) done(false); });
+    row.append(keep, discard);
+    card.append(h, p, row);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+    keep.focus();
+  });
+}
+let __backLawLastState = '';
+function backLawReport(bridge, dirty, running, detail) {
+  const state = { dirty: !!dirty, running: !!running, detail: detail || '' };
+  const key = JSON.stringify(state);
+  if (key === __backLawLastState) return;
+  __backLawLastState = key;
+  try {
+    if (bridge && typeof bridge.reportExitState === 'function') bridge.reportExitState(state);
+  } catch { /* main process also tracks running work itself */ }
+}
+function backLawWatch(bridge, check) {
+  const tick = () => {
+    try {
+      const r = check() || {};
+      backLawReport(bridge, r.dirty, r.running, r.detail);
+    } catch { /* a transient DOM state must never break the app */ }
+  };
+  tick();
+  setInterval(tick, 600);
+}
+
+backLawWatch(window.monitorForge, () => {
+  if (!settings) return {};
+  let dirty = false;
+  for (const [k] of THRESHOLDS) {
+    const th = $('th-' + k), on = $('th-on-' + k);
+    if (th && Number(th.value) !== settings.thresholds[k]) dirty = true;
+    if (on && on.checked !== settings.alertsEnabled[k]) dirty = true;
+  }
+  if ($('optMotion') && $('optMotion').checked !== settings.reducedMotion) dirty = true;
+  if ($('optNotify') && $('optNotify').checked !== settings.notifications) dirty = true;
+  return { dirty, detail: dirty ? 'Alert thresholds or settings have unsaved changes.' : '' };
+});

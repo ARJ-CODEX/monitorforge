@@ -46,3 +46,61 @@ Recorded mistakes, solutions, and reusable decisions. Owner: A.R.J.
 ## SIGTERM-handler race in simulation
 - Mistake: the stubborn-process simulation sent SIGTERM 300 ms after spawn; under heavy load the handler was not installed yet, so the process died and the next kill threw ESRCH.
 - Solution: wait 2 s for handler installation and guard kills. Simulation then passed end to end. Same class of race exists in real usage: a just-started process may not have its handlers ready, which is why MonitorForge defaults to SIGTERM with confirmation and offers SIGKILL explicitly.
+
+## Back law (2026-12-17)
+
+- **Lesson:** MonitorForge closed its window with no Stay/Exit question, so a stray
+  close could discard unsaved work or stop a running operation silently, and
+  child-process cleanup on quit was fire-and-forget.
+- **Fix:** the main process intercepts window `close` (`back-law.js`),
+  asks Stay / Exit (stronger wording when the renderer reports unsaved
+  changes or running work, or the main process knows work is running), and
+  after a confirmed Exit runs cleanup and awaits it (SIGTERM, bounded wait,
+  then SIGKILL for survivors) so no zombie/orphaned processes remain.
+  Internal Back/navigation is immediate unless unsaved data or a running
+  operation would be lost. Smoke/simulation runs bypass the prompt.
+- **Reuse:** keep the renderer dirty/running report honest whenever a new
+  editor or long operation is added, and cover the guard with
+  `tests/back-law.test.mjs`.
+
+## Similar-bugs audit (2026-12-17)
+
+- **CSP `style-src 'self'` silently blocks inline `style="width:…%"`.**
+  CPU/memory/disk/core bars rendered at full width. Fix: values travel in
+  `data-pct` and are applied through CSSOM as a `--pct` custom property;
+  never weaken the CSP to `unsafe-inline`.
+- **Spawn wrappers settled only on `close` and killed only the direct
+  child**, so a grandchild holding the pipes could hang sampling and
+  survive quit as an orphan. Fix: shared `run-child.js` process-group
+  runner with exit-grace settle and group kill on timeout/quit, covered
+  by real grandchild-pipe regression tests.
+- **A refresh requested while busy silently no-oped** (for example the
+  post-kill refresh). Fix: queue one follow-up sample and run it when the
+  current sample finishes; the post-kill refresh is forced even when
+  sampling is paused.
+- **Fixed temp names let pending records overwrite each other.**
+  Settings saves shared `settings.json.tmp`; concurrent saves (or a
+  planted symlink) could clobber the pending record. Fix: unique
+  exclusive (`wx`) temp file per save, then rename.
+
+## Visual overflow audit (2026-12-17)
+
+- **Per-core labels and process-detail heading overflowed (2026-12-17 overflow audit).**
+  The fixed 64px first column of `.core-row` and the detail-panel `h2` let
+  unbroken names escape their frames (7/45 checks failed, incl. 2px document
+  overflow at 800px). Solution: core-row first column `minmax(0,1fr)` with
+  `overflow-wrap:anywhere`, panel headings/paragraphs wrap anywhere,
+  `min-width:0` on grid/threshold children, tabular numbers. Regression
+  harness: `tools/ui-overflow.js` + `tools/ui-stub-preload.js` (45/45 pass).
+
+## Permanent-test audit (2026-12-17, group C)
+
+- **Renderer-only busy guard:** sampling single-flight lived only in the
+  renderer; concurrent IPC snapshots/processes interleaved the
+  prevCpu/prevNet/prevProcTicks baselines. Fix: main-process
+  single-flight coalescing for both. Process list cap (8192) and the
+  300-row display cap are now flagged in the UI instead of silent.
+- **Focus destroyed by periodic rerender:** the process table and detail
+  panel rebuilt via innerHTML every sample, dropping keyboard focus.
+  Fix: capture/restore focused row/button identity; detail panel is
+  signature-guarded when unchanged.

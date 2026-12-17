@@ -53,7 +53,7 @@ main{max-width:1180px;margin:0 auto;padding:20px 18px 48px}
 .card .value{font-size:32px;font-weight:700;color:var(--gold2);overflow-wrap:anywhere}
 .card .sub{color:var(--muted);font-size:14px;overflow-wrap:anywhere}
 .bar{height:9px;background:#26262e;border-radius:99px;overflow:hidden;margin-top:10px}
-.bar>i{display:block;height:100%;background:linear-gradient(90deg,var(--gold),var(--gold2));
+.bar>i{display:block;height:100%;width:var(--pct,0%);background:linear-gradient(90deg,var(--gold),var(--gold2));
   border-radius:99px;transition:width .5s ease}
 .bar.hot>i{background:linear-gradient(90deg,#a8121c,var(--red2))}
 .panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
@@ -109,3 +109,23 @@ tbody tr.selected{background:#26200f;outline:1px solid var(--gold)}
 }
 body.reduced-motion *,body.reduced-motion *::before,body.reduced-motion *::after{
   animation:none!important;transition:none!important}
+
+/* CSP-safe utility (inline style attributes are blocked) */
+.overflow-any{overflow-wrap:anywhere}
+
+/* Overflow hardening (2026-12-17 audit): per-core labels, process detail
+   headings and oversized numbers must stay inside their frames. */
+body{font-variant-numeric:lining-nums tabular-nums}
+.core-row{grid-template-columns:minmax(0,1fr) 1fr 64px}
+.core-row>span:first-child{overflow-wrap:anywhere;min-width:0}
+.core-row>span:last-child{text-align:right}
+.panel h2,.panel p,.guide-item p,.guide-item h3,.legend,#sysLine{overflow-wrap:anywhere}
+.grid2>*{min-width:0}
+.list-row .grow{min-width:min(220px,100%)}
+.list-row>strong,.list-row>span{overflow-wrap:anywhere}
+.threshold-row>*{min-width:0}
+input[type=search]{min-width:min(220px,100%)}
+.btn{max-width:100%;overflow-wrap:anywhere}
+.pill{max-width:100%;overflow-wrap:anywhere}
+.topbar{flex-wrap:wrap}
+.top-actions{min-width:0}
