@@ -41,6 +41,10 @@ Verified bug reporters may opt in to be credited by name and GitHub profile as d
 
 Proprietary A.R.J License. See `LICENSE`. Copyright (c) A.R.J. All rights reserved.
 
+## Version 1.0.2 — scrollability fix
+
+Confirmation dialogs now cap their height and scroll internally, so the dialog text and its buttons stay reachable in short windows.
+
 ## Version 1.0.1 — closing and unsaved changes
 
 Closing the MonitorForge window always asks **Stay** or **Exit** first, so the
@@ -52,7 +56,7 @@ After you confirm Exit, MonitorForge stops its own helper processes and waits
 for cleanup, so no zombie or orphaned processes are left behind. Saved
 data and settings are preserved.
 
-Download MonitorForge 1.0.1 (AppImage or .deb, Linux x86_64, unsigned) from
+Download MonitorForge 1.0.2 (AppImage or .deb, Linux x86_64, unsigned) from
 the official releases page:
 https://github.com/ARJ-CODEX/monitorforge/releases — verify your download
 against the published `SHA256SUMS` before installing.

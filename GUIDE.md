@@ -4,8 +4,8 @@ MonitorForge by A.R.J (FORGE brand) is a native Ubuntu/Linux system monitor.
 
 ## Install and start
 
-- AppImage: `chmod +x MonitorForge-1.0.1-linux-x64.AppImage`, then run it.
-- Debian package: `sudo apt install ./MonitorForge-1.0.1-linux-x64.deb`, then launch MonitorForge from the applications menu.
+- AppImage: `chmod +x MonitorForge-1.0.2-linux-x64.AppImage`, then run it.
+- Debian package: `sudo apt install ./MonitorForge-1.0.2-linux-x64.deb`, then launch MonitorForge from the applications menu.
 - Verify checksums with `sha256sum -c SHA256SUMS.txt` before installing.
 
 ## Overview

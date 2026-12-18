@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.2 — 2026-12-18
+
+- Scrollability fix (2026-12-18 scroll audit): confirmation dialogs now cap their height and scroll internally, so the dialog text and its buttons stay reachable in short windows.
+- Unsigned Linux x86_64 AppImage and .deb; verify the SHA-256 checksums.
+
 ## 1.0.1
 
 - Back law: closing the MonitorForge window now asks Stay / Exit first, with
