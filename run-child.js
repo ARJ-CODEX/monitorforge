@@ -55,9 +55,15 @@ function runChild(cmd, args, opts = {}) {
       }, timeoutMs);
     }
     child.stdout.on('data', d => {
-      if (out.length < maxOut) out += d; else truncated = true;
+      const s = String(d);
+      if (out.length + s.length > maxOut) truncated = true;
+      if (out.length < maxOut) out += s.slice(0, maxOut - out.length);
     });
-    child.stderr.on('data', d => { if (err.length < maxErr) err += d; });
+    child.stderr.on('data', d => {
+      const s = String(d);
+      if (err.length + s.length > maxErr) truncated = true;
+      if (err.length < maxErr) err += s.slice(0, maxErr - err.length);
+    });
     child.on('error', e => finish(-1, String(e)));
     child.on('exit', code => {
       // 'close' normally follows at once with pipes drained. If it does

@@ -53,8 +53,10 @@ function openDrawer() {
   if (active) active.focus();
 }
 function closeDrawer() {
+  const hadFocus = $('drawer').contains(document.activeElement);
   $('drawer').hidden = true; $('scrim').hidden = true;
   $('hamburger').setAttribute('aria-expanded', 'false');
+  if (hadFocus) $('hamburger').focus({ preventScroll: true });
 }
 $('hamburger').addEventListener('click', () => $('drawer').hidden ? openDrawer() : closeDrawer());
 $('scrim').addEventListener('click', closeDrawer);
@@ -246,7 +248,11 @@ function askKill(r, signal) {
   $('modalWrap').hidden = false;
   $('modalCancel').focus();
 }
-function closeModal() { $('modalWrap').hidden = true; pendingKill = null; }
+function closeModal() {
+  const wasOpen = !$('modalWrap').hidden;
+  $('modalWrap').hidden = true; pendingKill = null;
+  if (wasOpen) { const b = $('killTerm'); if (b) b.focus({ preventScroll: true }); }
+}
 $('modalCheck').addEventListener('change', e => { $('modalConfirm').disabled = !e.target.checked; });
 $('modalCancel').addEventListener('click', closeModal);
 $('modalWrap').addEventListener('click', e => { if (e.target === $('modalWrap')) closeModal(); });
@@ -254,8 +260,10 @@ $('modalConfirm').addEventListener('click', async () => {
   if (!pendingKill || !$('modalCheck').checked) return;
   const { pid, signal, comm } = pendingKill;
   closeModal();
-  const res = await api.kill(pid, signal, true);
-  toast(res.ok ? `${signal} sent to ${comm} (PID ${pid}).` : res.error);
+  try {
+    const res = await api.kill(pid, signal, true, comm);
+    toast(res.ok ? `${signal} sent to ${comm} (PID ${pid}).` : res.error);
+  } catch (e) { toast('Could not send signal: ' + (e.message || e)); }
   setTimeout(() => refresh(true), 600);
 });
 $('procSearch').addEventListener('input', renderProcs);
@@ -281,29 +289,46 @@ function renderThresholds() {
      </div>`).join('');
 }
 async function persist(msgEl) {
-  settings = await api.settingsSet(settings);
+  try {
+    settings = await api.settingsSet(settings);
+  } catch (e) {
+    // Save failed (e.g. storage full): restore the last saved settings so
+    // the dirty check stays honest, keep the user's edits on screen, and
+    // say so. Never report success for a write that did not land.
+    try { settings = await api.settingsGet(); } catch { /* keep local copy */ }
+    applySettings();
+    toast('Could not save: ' + (e.message || e) + ' Your edits are still on screen.');
+    return false;
+  }
   applySettings();
   if (msgEl) { $(msgEl).textContent = ' Saved.'; setTimeout(() => { $(msgEl).textContent = ''; }, 2500); }
+  return true;
 }
 $('saveThresholds').addEventListener('click', async () => {
   for (const [k] of THRESHOLDS) {
-    settings.thresholds[k] = Number($('th-' + k).value);
+    const raw = $('th-' + k).value.trim();
+    settings.thresholds[k] = raw === '' ? NaN : Number(raw); // cleared field -> default, not 1%
     settings.alertsEnabled[k] = $('th-on-' + k).checked;
   }
-  await persist('thresholdMsg'); renderThresholds(); toast('Alert thresholds saved.');
+  if (await persist('thresholdMsg')) { renderThresholds(); toast('Alert thresholds saved.'); }
 });
 $('saveSettings').addEventListener('click', async () => {
   settings.reducedMotion = $('optMotion').checked;
   settings.notifications = $('optNotify').checked;
-  await persist('settingsMsg'); toast('Settings saved.');
+  if (await persist('settingsMsg')) toast('Settings saved.');
 });
-function applySettings() {
+/* Runtime-only by default: re-rendering every form here silently wiped
+   unsaved edits in the other form (thresholds vs settings checkboxes)
+   whenever one of them, or the interval selector, was saved. */
+function applySettings(syncForms = false) {
   $('interval').value = String(settings.intervalMs);
-  $('optMotion').checked = settings.reducedMotion;
-  $('optNotify').checked = settings.notifications;
   document.body.classList.toggle('reduced-motion',
     settings.reducedMotion || window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  renderThresholds();
+  if (syncForms) {
+    $('optMotion').checked = settings.reducedMotion;
+    $('optNotify').checked = settings.notifications;
+    renderThresholds();
+  }
   restartTimer();
 }
 $('interval').addEventListener('change', async e => {
@@ -325,11 +350,18 @@ $('exportCsv').addEventListener('click', () => doExport('csv'));
 $('exportJson').addEventListener('click', () => doExport('json'));
 async function doExport(kind) {
   if (history.length < 1) return toast('No history yet. Wait for a sample first.');
-  const res = await api.exportHistory(kind, history);
-  toast(res.ok ? `History exported to ${res.filePath}` : res.canceled ? 'Export cancelled.' : res.error);
+  try {
+    const res = await api.exportHistory(kind, history);
+    toast(res.ok ? `History exported to ${res.filePath}` : res.canceled ? 'Export cancelled.' : res.error);
+  } catch (e) { toast('Export failed: ' + (e.message || e)); }
 }
 $('clearHistory').addEventListener('click', () => { history = []; drawCharts(); toast('History cleared.'); });
-$('githubBtn').addEventListener('click', () => api.openGithub());
+$('githubBtn').addEventListener('click', async () => {
+  try {
+    const res = await api.openGithub();
+    if (res && !res.ok) toast('Could not open GitHub: ' + res.error);
+  } catch (e) { toast('Could not open GitHub: ' + (e.message || e)); }
+});
 $('guideBody').innerHTML = (window.MF_GUIDE || []).map(([t, b]) =>
   `<div class="guide-item"><h3>${esc(t)}</h3><p>${esc(b)}</p></div>`).join('');
 
@@ -360,8 +392,15 @@ window.addEventListener('beforeunload', () => {
 window.addEventListener('resize', () => { if (currentView === 'overview') drawCharts(); });
 
 (async () => {
-  settings = await api.settingsGet();
-  applySettings();
+  try {
+    settings = await api.settingsGet();
+  } catch (e) {
+    settings = { intervalMs: 2000, reducedMotion: false, notifications: true,
+      thresholds: { cpu: 90, memory: 90, disk: 90, temperature: 85, swap: 80 },
+      alertsEnabled: { cpu: true, memory: true, disk: true, temperature: true, swap: false } };
+    toast('Settings could not be loaded; defaults are in use. ' + (e.message || e));
+  }
+  applySettings(true);
   showView('overview');
   await refresh();
   restartTimer();

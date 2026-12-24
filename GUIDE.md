@@ -4,8 +4,8 @@ MonitorForge by A.R.J (FORGE brand) is a native Ubuntu/Linux system monitor.
 
 ## Install and start
 
-- AppImage: `chmod +x MonitorForge-1.0.2-linux-x64.AppImage`, then run it.
-- Debian package: `sudo apt install ./MonitorForge-1.0.2-linux-x64.deb`, then launch MonitorForge from the applications menu.
+- AppImage: `chmod +x MonitorForge-1.0.3-linux-x86_64.AppImage`, then run it.
+- Debian package: `sudo apt install ./MonitorForge-1.0.3-linux-amd64.deb`, then launch MonitorForge from the applications menu.
 - Verify checksums with `sha256sum -c SHA256SUMS.txt` before installing.
 
 ## Overview
@@ -42,7 +42,7 @@ Planned architecture only in this release: no checkout, no wallet address, and n
 
 ## Troubleshooting
 
-- Temperature or battery shows "no sensor": the hardware or virtual machine does not expose it.
+- Temperature or battery shows "no temp sensor" / "no battery": the hardware or virtual machine does not expose it.
 - Process CPU is 0%: wait for the second sample.
 - A process cannot be ended: check its owner in the detail panel.
 - Charts say "collecting samples": at least two samples are needed.

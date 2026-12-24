@@ -79,7 +79,8 @@ test('alerts fire once per cooldown', () => {
   assert.equal(off.events.length, 0);
 });
 test('kill validation: confirmation, self, pid 1, signal allowlist', () => {
-  assert.equal(core.validateKillRequest({ pid: 123, signal: 'SIGTERM', confirmed: true }, 999).ok, true);
+  assert.equal(core.validateKillRequest({ pid: 123, signal: 'SIGTERM', confirmed: true, comm: 'proc' }, 999).ok, true);
+  assert.equal(core.validateKillRequest({ pid: 123, signal: 'SIGTERM', confirmed: true }, 999).ok, false); // identity required (PID-reuse guard)
   assert.equal(core.validateKillRequest({ pid: 123, signal: 'SIGTERM' }, 999).ok, false);
   assert.equal(core.validateKillRequest({ pid: 1, signal: 'SIGKILL', confirmed: true }, 999).ok, false);
   assert.equal(core.validateKillRequest({ pid: 999, signal: 'SIGTERM', confirmed: true }, 999).ok, false);

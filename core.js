@@ -41,9 +41,10 @@ function parseMeminfo(text) {
     const x = line.match(/^(\w+):\s+(\d+)\s*kB/); if (x) m[x[1]] = Number(x[2]) * 1024;
   }
   const total = m.MemTotal || 0;
-  const available = m.MemAvailable != null ? m.MemAvailable : (m.MemFree || 0);
+  const available = Math.min(total, m.MemAvailable != null ? m.MemAvailable : (m.MemFree || 0));
   const used = Math.max(0, total - available);
-  return { total, available, free: m.MemFree || 0, used, cached: (m.Cached || 0) + (m.Buffers || 0),
+  return { total, available, free: Math.min(total, m.MemFree || 0), used,
+    cached: Math.min(total, (m.Cached || 0) + (m.Buffers || 0)),
     percent: total ? Math.round(1000 * used / total) / 10 : 0,
     swapTotal: m.SwapTotal || 0, swapFree: m.SwapFree || 0,
     swapUsed: Math.max(0, (m.SwapTotal || 0) - (m.SwapFree || 0)) };
@@ -76,10 +77,11 @@ function parseDf(text) {
     const p = line.trim().split(/\s+/); if (p.length < 6) continue;
     const total = Number(p[1]), used = Number(p[2]), avail = Number(p[3]);
     const mount = p.slice(5).join(' ');
-    if (!total || total < 0 || /^(tmpfs|devtmpfs|udev|shm)$/.test(p[0])) continue;
+    if (!Number.isFinite(total) || !Number.isFinite(used) || !Number.isFinite(avail) ||
+        total <= 0 || used < 0 || avail < 0 || /^(tmpfs|devtmpfs|udev|shm)$/.test(p[0])) continue;
     if (mount.startsWith('/snap/') || mount.startsWith('/run/')) continue;
     rows.push({ filesystem: p[0].slice(0, 200), total, used, avail, mount: mount.slice(0, 300),
-      percent: Math.round(1000 * used / total) / 10 });
+      percent: Math.round(clamp(100 * used / total, 0, 100) * 10) / 10 });
   }
   return rows.sort((a, b) => b.total - a.total).slice(0, 64);
 }
@@ -123,14 +125,18 @@ function validateSettings(input) {
   const s = (input && typeof input === 'object' && !Array.isArray(input)) ? input : {};
   const t = (s.thresholds && typeof s.thresholds === 'object') ? s.thresholds : {};
   const a = (s.alertsEnabled && typeof s.alertsEnabled === 'object') ? s.alertsEnabled : {};
-  const pct = (v, d) => Number.isFinite(Number(v)) ? clamp(Math.round(Number(v)), 1, 100) : d;
+  // Only real numbers count: ''/true/'90' from a cleared or hostile field
+  // must fall back to the default, never become a 1% (or 40 °C) threshold.
+  const pct = (v, d) => (typeof v === 'number' && Number.isFinite(v))
+    ? clamp(Math.round(v), 1, 100) : d;
   const intervals = [1000, 2000, 3000, 5000, 10000];
   return {
     intervalMs: intervals.includes(Number(s.intervalMs)) ? Number(s.intervalMs) : 2000,
     reducedMotion: s.reducedMotion === true,
     notifications: s.notifications !== false,
     thresholds: { cpu: pct(t.cpu, 90), memory: pct(t.memory, 90), disk: pct(t.disk, 90),
-      temperature: Number.isFinite(Number(t.temperature)) ? clamp(Math.round(Number(t.temperature)), 40, 120) : 85,
+      temperature: (typeof t.temperature === 'number' && Number.isFinite(t.temperature))
+        ? clamp(Math.round(t.temperature), 40, 120) : 85,
       swap: pct(t.swap, 80) },
     alertsEnabled: { cpu: a.cpu !== false, memory: a.memory !== false, disk: a.disk !== false,
       temperature: a.temperature !== false, swap: a.swap === true },
@@ -154,11 +160,14 @@ function evaluateAlerts(snap, settings, lastFired, now) {
   check('swap', snap.swapPercent, st.thresholds.swap, 'Swap usage', '%');
   return { events, lastFired: fired };
 }
-function validateKillRequest(input, selfPid) {
+function validateKillRequest(input, selfPid, blockedPids) {
   const pid = Number(input && input.pid);
   const signal = input && input.signal;
   if (!Number.isInteger(pid) || pid <= 1 || pid > 4194304) return { ok: false, error: 'Invalid process ID.' };
-  if (pid === selfPid) return { ok: false, error: 'MonitorForge will not terminate itself.' };
+  if (pid === selfPid || (blockedPids && [...blockedPids].includes(pid)))
+    return { ok: false, error: 'MonitorForge will not terminate itself.' };
+  if (!input || typeof input.comm !== 'string' || input.comm.length > 128)
+    return { ok: false, error: 'Process identity is required.' };
   if (!['SIGTERM', 'SIGKILL'].includes(signal)) return { ok: false, error: 'Signal must be SIGTERM or SIGKILL.' };
   if (!input || input.confirmed !== true) return { ok: false, error: 'Explicit confirmation is required.' };
   return { ok: true, pid, signal };
@@ -196,8 +205,12 @@ function escapeCsv(v) {
 }
 function historyCsv(history) {
   const head = 'timestamp_iso,cpu_percent,memory_percent,rx_bytes_per_sec,tx_bytes_per_sec\n';
-  return head + (history || []).map(h => [new Date(h.at).toISOString(), h.cpu, h.mem, h.rx, h.tx]
-    .map(escapeCsv).join(',')).join('\n') + '\n';
+  const num = v => (typeof v === 'number' && Number.isFinite(v)) ? v : 0;
+  const rows = (history || []).filter(h => h && Number.isFinite(h.at) &&
+    !Number.isNaN(new Date(h.at).getTime()))
+    .map(h => [new Date(h.at).toISOString(), clamp(h.cpu, 0, 100), clamp(h.mem, 0, 100),
+      Math.max(0, num(h.rx)), Math.max(0, num(h.tx))].map(escapeCsv).join(','));
+  return head + rows.join('\n') + (rows.length ? '\n' : '');
 }
 module.exports = { clamp, formatBytes, formatRate, formatUptime, parseCpuStat, cpuPercent,
   perCorePercents, parseMeminfo, parseNetDev, netRates, parseDf, parseProcStat, parseProcStatus,

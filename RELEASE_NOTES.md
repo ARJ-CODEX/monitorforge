@@ -1,3 +1,29 @@
+# MonitorForge 1.0.3
+
+Deep-hardening release by A.R.J (2026-12-25). Native Linux desktop
+application: AppImage and .deb (x64), unsigned; verify downloads
+against SHA256SUMS.
+
+- Cleared or invalid alert thresholds fall back to safe defaults instead
+  of silently becoming extreme values.
+- Disk and memory readings are sanitized before display; history CSV
+  export skips invalid samples and never emits NaN.
+- Process ending re-checks process identity at signal time (PID-reuse
+  guard) and refuses to end the app's own renderer.
+- Helper output caps are hard caps with truncation reported; exit
+  cleanup kills whole process groups so no grandchild helper remains.
+- Settings saves are serialized with rollback on failure, and save or
+  export failures are reported honestly.
+- Stronger renderer hardening: trusted-sender IPC guard, permission
+  handler, webview attach blocked, stricter CSP.
+
+Downloads:
+- `MonitorForge-1.0.3-linux-x86_64.AppImage` — `chmod +x` and run.
+- `MonitorForge-1.0.3-linux-amd64.deb` — `sudo apt install ./MonitorForge-1.0.3-linux-amd64.deb`.
+- Verify with `sha256sum -c SHA256SUMS` before installing.
+
+---
+
 # MonitorForge 1.0.2
 
 Scrollability-fix release by A.R.J (2026-12-18). Native Linux desktop

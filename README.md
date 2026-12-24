@@ -41,6 +41,17 @@ Verified bug reporters may opt in to be credited by name and GitHub profile as d
 
 Proprietary A.R.J License. See `LICENSE`. Copyright (c) A.R.J. All rights reserved.
 
+## Version 1.0.3 — deep hardening
+
+Deep bug-hunt hardening: cleared or invalid alert thresholds fall back to
+safe defaults, disk/memory readings are sanitized before display, history
+CSV export skips invalid samples instead of failing, process ending
+re-checks process identity at signal time and refuses the app's own
+renderer, helper output caps are hard caps with truncation reported,
+settings saves are serialized with rollback on failure, save/export
+failures are reported honestly, and exit cleanup kills whole process
+groups so no grandchild helper is left behind.
+
 ## Version 1.0.2 — scrollability fix
 
 Confirmation dialogs now cap their height and scroll internally, so the dialog text and its buttons stay reachable in short windows.
@@ -56,7 +67,7 @@ After you confirm Exit, MonitorForge stops its own helper processes and waits
 for cleanup, so no zombie or orphaned processes are left behind. Saved
 data and settings are preserved.
 
-Download MonitorForge 1.0.2 (AppImage or .deb, Linux x86_64, unsigned) from
+Download MonitorForge 1.0.3 (AppImage or .deb, Linux x86_64, unsigned) from
 the official releases page:
 https://github.com/ARJ-CODEX/monitorforge/releases — verify your download
 against the published `SHA256SUMS` before installing.

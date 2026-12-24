@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.3 — 2026-12-25
+
+- Deep bug-hunt hardening: cleared/invalid alert thresholds fall back to safe defaults; disk and memory readings are sanitized (no NaN, negative, or over-100 values reach the UI); history CSV export skips invalid timestamps and never emits NaN.
+- Safer process ending: identity is re-checked at signal time (PID-reuse guard) and the app's own renderer can never be ended.
+- Helper processes: output caps are hard caps with truncation reported; exit cleanup kills whole process groups, including grandchildren holding pipes, so nothing is orphaned.
+- Settings saves are serialized, assigned in memory only after the atomic rename succeeds, and save/export failures are reported honestly instead of false success.
+- Stronger renderer hardening: trusted-sender IPC guard, permission handler, webview attach blocked, stricter CSP.
+- Unsigned Linux x86_64 AppImage and .deb; verify the SHA-256 checksums.
+
 ## 1.0.2 — 2026-12-18
 
 - Scrollability fix (2026-12-18 scroll audit): confirmation dialogs now cap their height and scroll internally, so the dialog text and its buttons stay reachable in short windows.

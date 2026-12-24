@@ -70,7 +70,10 @@ function killChildTree(child, signal) {
 /* SIGTERM every tracked child tree, wait (bounded), then SIGKILL survivors
    and wait again, so a confirmed exit leaves no zombie/orphaned processes. */
 async function killChildrenAndWait(children, { termMs = 1500, killMs = 700 } = {}) {
-  const list = [...children].filter(c => c && c.exitCode == null && !c.__backLawExited);
+  // Include children that exited but whose 'close' never fired: a grandchild
+  // may still hold their pipes and must be group-killed before we clear the
+  // set, or quitting right after cleanup orphans it.
+  const list = [...children].filter(c => c && !c.__backLawExited);
   if (!list.length) { children.clear(); return; }
   const exited = list.map(c => new Promise(resolve => {
     if (c.exitCode != null) return resolve();
@@ -84,7 +87,7 @@ async function killChildrenAndWait(children, { termMs = 1500, killMs = 700 } = {
     Promise.all(exited),
     new Promise(r => setTimeout(r, termMs)),
   ]);
-  const survivors = list.filter(c => !c.__backLawExited && c.exitCode == null);
+  const survivors = list.filter(c => !c.__backLawExited);
   for (const c of survivors) killChildTree(c, 'SIGKILL');
   if (survivors.length) {
     await Promise.race([
@@ -95,12 +98,13 @@ async function killChildrenAndWait(children, { termMs = 1500, killMs = 700 } = {
   children.clear();
 }
 
-function installBackLaw({ app, dialog, ipcMain, appName, getRunning, runningDetail, cleanup }) {
+function installBackLaw({ app, dialog, ipcMain, appName, getRunning, runningDetail, cleanup, isTrustedSender }) {
   let rendererState = { dirty: false, running: false, detail: '' };
   let confirmed = false;
   let asking = false;
   if (ipcMain && typeof ipcMain.handle === 'function') {
-    ipcMain.handle('back-law:state', (_event, state) => {
+    ipcMain.handle('back-law:state', (event, state) => {
+      if (isTrustedSender && !isTrustedSender(event)) return { ok: false };
       rendererState = {
         dirty: !!(state && state.dirty),
         running: !!(state && state.running),

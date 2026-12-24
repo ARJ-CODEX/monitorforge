@@ -19,21 +19,34 @@ const alertLog = [];
 
 function settingsPath() { return path.join(app.getPath('userData'), 'settings.json'); }
 async function loadSettings() {
-  try { settings = core.validateSettings(JSON.parse(await fsp.readFile(settingsPath(), 'utf8'))); }
-  catch { settings = core.validateSettings(null); }
+  try {
+    const st = await fsp.stat(settingsPath());
+    if (st.size > 65536) throw new Error('settings file too large');
+    settings = core.validateSettings(JSON.parse(await fsp.readFile(settingsPath(), 'utf8')));
+  } catch { settings = core.validateSettings(null); }
   return settings;
 }
-async function saveSettings(next) {
-  settings = core.validateSettings(next);
-  await fsp.mkdir(path.dirname(settingsPath()), { recursive: true });
-  // Unique temp file per save: concurrent saves (or a planted symlink at a
-  // fixed temp name) can never overwrite each other's pending record.
-  const tmp = `${settingsPath()}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
-  try {
-    await fsp.writeFile(tmp, JSON.stringify(settings, null, 2), { mode: 0o600, flag: 'wx' });
-    await fsp.rename(tmp, settingsPath());
-  } catch (e) { await fsp.rm(tmp, { force: true }).catch(() => {}); throw e; }
-  return settings;
+let settingsSaveChain = Promise.resolve();
+function saveSettings(next) {
+  // Serialized: a slower earlier save can never rename over a later one.
+  const runSave = async () => {
+    const validated = core.validateSettings(next);
+    await fsp.mkdir(path.dirname(settingsPath()), { recursive: true });
+    // Unique temp file per save: concurrent saves (or a planted symlink at a
+    // fixed temp name) can never overwrite each other's pending record.
+    const tmp = `${settingsPath()}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+    try {
+      await fsp.writeFile(tmp, JSON.stringify(validated, null, 2), { mode: 0o600, flag: 'wx' });
+      await fsp.rename(tmp, settingsPath());
+    } catch (e) { await fsp.rm(tmp, { force: true }).catch(() => {}); throw e; }
+    // Rollback: in-memory settings change only after the disk write lands,
+    // so a storage-full failure never looks saved (or clean) anywhere.
+    settings = validated;
+    return settings;
+  };
+  const result = settingsSaveChain.then(runSave, runSave);
+  settingsSaveChain = result.catch(() => {});
+  return result;
 }
 function scannerPath() {
   const packaged = process.resourcesPath && path.join(process.resourcesPath, 'monitorforge-proc');
@@ -79,7 +92,8 @@ async function snapshotOnce() {
     for (const name of await fsp.readdir('/sys/class/power_supply')) {
       const base = `/sys/class/power_supply/${name}`;
       if ((await readText(`${base}/type`)).trim() !== 'Battery') continue;
-      batteryPercent = Number((await readText(`${base}/capacity`)).trim()) || null;
+      const cap = Number((await readText(`${base}/capacity`)).trim());
+      batteryPercent = Number.isFinite(cap) && cap >= 0 && cap <= 100 ? cap : null;
       charging = /Charging|Full/.test(await readText(`${base}/status`));
     }
   } catch {}
@@ -126,16 +140,20 @@ async function processesJs() {
   const allPids = names.filter(n => /^\d+$/.test(n));
   const pids = allPids.slice(0, 8192);
   processesJs.truncated = allPids.length > pids.length;
-  await Promise.all(pids.map(async name => {
-    const base = `/proc/${name}`;
-    const [stat, status, cmd] = await Promise.all([
-      readText(`${base}/stat`), readText(`${base}/status`), readText(`${base}/cmdline`)]);
-    const p = core.parseProcStat(stat); if (!p) return;
-    const st = core.parseProcStatus(status);
-    rows.push({ pid: p.pid, comm: p.comm, state: p.state, ppid: p.ppid,
-      ticks: p.utime + p.stime, threads: p.threads,
-      rss: st.vmRss || p.rssPages * 4096, uid: st.uid, cmdline: core.cleanCmdline(cmd) });
-  }));
+  // Bounded concurrency: 8192 pids x 3 files at once would exhaust fds.
+  for (let i = 0; i < pids.length; i += 128) {
+    await Promise.all(pids.slice(i, i + 128).map(async name => {
+      const base = `/proc/${name}`;
+      const [stat, status, cmd] = await Promise.all([
+        readText(`${base}/stat`), readText(`${base}/status`), readText(`${base}/cmdline`)]);
+      const p = core.parseProcStat(stat); if (!p) return;
+      const st = core.parseProcStatus(status);
+      rows.push({ pid: p.pid, comm: p.comm, state: p.state, ppid: p.ppid,
+        ticks: p.utime + p.stime, threads: p.threads,
+        rss: st.vmRss || Math.max(0, p.rssPages) * 4096, uid: st.uid,
+        cmdline: core.cleanCmdline(cmd) });
+    }));
+  }
   return rows;
 }
 function processes() {
@@ -160,16 +178,28 @@ async function processesOnce() {
   const now = Date.now();
   const dt = prevProcAt ? (now - prevProcAt) / 1000 : 0;
   const memTotal = os.totalmem() || 1;
-  const out = rows.map(r => ({
-    pid: r.pid, comm: String(r.comm || '').slice(0, 128), state: String(r.state || '?').slice(0, 2),
-    ppid: Number(r.ppid) || 0, threads: Number(r.threads) || 0, rss: Number(r.rss) || 0,
-    uid: r.uid == null ? null : Number(r.uid),
-    cmdline: core.cleanCmdline(r.cmdline || ''),
-    cpuPercent: dt ? core.processCpuPercent(prevProcTicks.get(r.pid) ?? r.ticks, r.ticks, dt) : 0,
-    memPercent: Math.round(1000 * (Number(r.rss) || 0) / memTotal) / 10,
-    mine: r.uid != null && process.getuid && Number(r.uid) === process.getuid(),
-  }));
-  prevProcTicks = new Map(rows.map(r => [r.pid, r.ticks]));
+  const nonNeg = v => (Number.isFinite(Number(v)) && Number(v) > 0) ? Number(v) : 0;
+  const seen = new Set();
+  const uniqueRows = rows.filter(r => !seen.has(r.pid) && seen.add(r.pid));
+  const out = uniqueRows.map(r => {
+    const comm = String(r.comm || '').slice(0, 128);
+    const ticks = nonNeg(r.ticks);
+    const uid = (r.uid == null || !Number.isFinite(Number(r.uid)) || Number(r.uid) < 0)
+      ? null : Number(r.uid); // Rust scanner reports -1 for unknown uid
+    const prev = prevProcTicks.get(r.pid);
+    // Same pid but a different comm is a reused pid: no CPU delta for it.
+    const prevTicks = (prev && prev.comm === comm) ? prev.ticks : ticks;
+    return {
+      pid: r.pid, comm, state: String(r.state || '?').slice(0, 2),
+      ppid: nonNeg(r.ppid), threads: nonNeg(r.threads), rss: nonNeg(r.rss),
+      uid, cmdline: core.cleanCmdline(typeof r.cmdline === 'string' ? r.cmdline : ''),
+      cpuPercent: dt ? core.processCpuPercent(prevTicks, ticks, dt) : 0,
+      memPercent: Math.round(1000 * nonNeg(r.rss) / memTotal) / 10,
+      mine: uid != null && process.getuid && uid === process.getuid(),
+    };
+  });
+  const ticksByPid = new Map(uniqueRows.map(r => [r.pid, nonNeg(r.ticks)]));
+  prevProcTicks = new Map(out.map(r => [r.pid, { ticks: ticksByPid.get(r.pid), comm: r.comm }]));
   prevProcAt = now;
   return { at: now, engine, total: out.length,
     truncated: Boolean(rustTruncated || processesJs.truncated),
@@ -179,13 +209,12 @@ async function processesOnce() {
 /* Back law (2026-12-17): closing the window asks Stay / Exit first,
    with stronger wording while work is running; a confirmed exit runs
    cleanup and waits for it, leaving no zombie processes. */
-let backLawBusy = 0;
-function backLawTrack(fn) {
-  backLawBusy++;
-  return Promise.resolve().then(fn).finally(() => { backLawBusy--; });
+function isTrustedSender(event) {
+  return !!(win && !win.isDestroyed() && event && event.sender === win.webContents &&
+    event.senderFrame === win.webContents.mainFrame);
 }
 const backLaw = installBackLaw({
-  app, dialog, ipcMain, appName: 'MonitorForge',
+  app, dialog, ipcMain, appName: 'MonitorForge', isTrustedSender,
   runningDetail: 'A system tool is still running.',
   getRunning: () => children.size > 0,
   cleanup: async () => {
@@ -202,9 +231,12 @@ function createWindow() {
   });
   win.removeMenu();
   backLaw.guard(win);
+  win.webContents.session.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+  win.webContents.session.setPermissionCheckHandler(() => false);
   win.loadFile(path.join(__dirname, 'index.html'));
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', e => e.preventDefault());
+  win.webContents.on('will-attach-webview', e => e.preventDefault());
   win.on('closed', () => { win = null; });
 }
 
@@ -214,13 +246,24 @@ else {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.whenReady().then(async () => {
     await loadSettings();
-    ipcMain.handle('mf:snapshot', () => snapshot());
-    ipcMain.handle('mf:processes', () => processes());
-    ipcMain.handle('mf:settings-get', () => settings);
-    ipcMain.handle('mf:settings-set', (_e, input) => saveSettings(input));
-    ipcMain.handle('mf:kill', (_e, input) => {
-      const v = core.validateKillRequest(input, process.pid);
+    const handle = (channel, fn) => ipcMain.handle(channel, (event, input) => {
+      if (!isTrustedSender(event)) throw new Error('Untrusted IPC sender.');
+      return fn(input);
+    });
+    handle('mf:snapshot', () => snapshot());
+    handle('mf:processes', () => processes());
+    handle('mf:settings-get', () => settings);
+    handle('mf:settings-set', input => saveSettings(input));
+    handle('mf:kill', async input => {
+      const rendererPid = win && !win.isDestroyed() ? win.webContents.getOSProcessId() : null;
+      const v = core.validateKillRequest(input, process.pid, [rendererPid]);
       if (!v.ok) return { ok: false, error: v.error };
+      // PID-reuse guard: the process at this PID must still be the one the
+      // user confirmed (same comm) at the moment the signal is sent.
+      const current = core.parseProcStat(await readText(`/proc/${v.pid}/stat`));
+      if (!current) return { ok: false, error: 'Process no longer exists.' };
+      if (current.comm !== input.comm)
+        return { ok: false, error: 'That PID now belongs to a different process; nothing was sent. Refresh and try again.' };
       try { process.kill(v.pid, v.signal); return { ok: true, pid: v.pid, signal: v.signal }; }
       catch (e) {
         return { ok: false, error: e.code === 'EPERM'
@@ -228,11 +271,12 @@ else {
           : e.code === 'ESRCH' ? 'Process no longer exists.' : String(e.message || e) };
       }
     });
-    ipcMain.handle('mf:export', async (_e, input) => {
+    handle('mf:export', async input => {
       const kind = input && input.kind;
       if (!['csv', 'json'].includes(kind)) return { ok: false, error: 'Invalid export type.' };
       const history = Array.isArray(input.history) ? input.history.slice(0, 5000)
-        .filter(h => h && Number.isFinite(h.at)).map(h => ({ at: h.at,
+        .filter(h => h && Number.isFinite(h.at) && h.at >= 0 && h.at <= 4102444800000)
+        .map(h => ({ at: h.at,
           cpu: core.clamp(h.cpu, 0, 100), mem: core.clamp(h.mem, 0, 100),
           rx: Math.max(0, Number(h.rx) || 0), tx: Math.max(0, Number(h.tx) || 0) })) : [];
       const { canceled, filePath } = await dialog.showSaveDialog(win, {
@@ -243,10 +287,23 @@ else {
       if (canceled || !filePath) return { ok: false, canceled: true };
       const body = kind === 'csv' ? core.historyCsv(history)
         : JSON.stringify({ app: 'MonitorForge', owner: 'A.R.J', exportedAt: new Date().toISOString(), history }, null, 2);
-      await fsp.writeFile(filePath, body, 'utf8');
+      // Atomic save: a failed/full-disk write must not truncate the file
+      // the user chose to overwrite, and failure is reported, not thrown
+      // into an unhandled renderer rejection with no message.
+      const tmp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+      try {
+        await fsp.writeFile(tmp, body, { encoding: 'utf8', flag: 'wx' });
+        await fsp.rename(tmp, filePath);
+      } catch (e) {
+        await fsp.rm(tmp, { force: true }).catch(() => {});
+        return { ok: false, error: `Export failed: ${e.message || e}` };
+      }
       return { ok: true, filePath };
     });
-    ipcMain.handle('mf:open-github', () => shell.openExternal('https://github.com/ARJ-CODEX'));
+    handle('mf:open-github', async () => {
+      try { await shell.openExternal('https://github.com/ARJ-CODEX'); return { ok: true }; }
+      catch (e) { return { ok: false, error: String(e.message || e) }; }
+    });
     createWindow();
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   });
