@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.4 — 2026-12-26
+
+- A.R.J link icons in the app menu: GitHub, the A.R.J apps home and the coffee donate icon, with © A.R.J below them.
+- No Pro checkout is configured in this release and no payment is taken in the app. To support A.R.J, use the coffee icon in the app, which opens the official donate page: https://arj-donate.pages.dev. The free version is complete.
+
 ## 1.0.3 — 2026-12-25
 
 - Deep bug-hunt hardening: cleared/invalid alert thresholds fall back to safe defaults; disk and memory readings are sanitized (no NaN, negative, or over-100 values reach the UI); history CSV export skips invalid timestamps and never emits NaN.

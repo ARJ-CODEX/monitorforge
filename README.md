@@ -31,7 +31,7 @@ See `GUIDE.md` for the full user guide (also available inside the app), `docs/LE
 
 ## Pro and sponsorship
 
-A Pro tier and sponsorship path are planned architecture only in this release. There is no checkout and no wallet address. Do not send payment to any address claiming to represent MonitorForge unless A.R.J publishes it in the official repository.
+A Pro tier is planned architecture only in this release; no Pro checkout is configured yet. To support A.R.J, use the coffee icon in the app, which opens the official donate page: https://arj-donate.pages.dev. Do not send payment to any address claiming to represent MonitorForge unless it is on that official donate page.
 
 ## Contributors
 
@@ -40,6 +40,13 @@ Verified bug reporters may opt in to be credited by name and GitHub profile as d
 ## License
 
 Proprietary A.R.J License. See `LICENSE`. Copyright (c) A.R.J. All rights reserved.
+
+## Version 1.0.4 — A.R.J links
+
+The app menu carries the A.R.J link icons — GitHub, the A.R.J apps home and the coffee donate icon — with © A.R.J below them.
+
+Download MonitorForge 1.0.4 (AppImage or .deb, Linux x86_64, unsigned) from the official releases page:
+https://github.com/ARJ-CODEX/monitorforge/releases — verify your download against the published `SHA256SUMS` before installing.
 
 ## Version 1.0.3 — deep hardening
 

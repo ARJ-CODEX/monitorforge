@@ -4,8 +4,8 @@ MonitorForge by A.R.J (FORGE brand) is a native Ubuntu/Linux system monitor.
 
 ## Install and start
 
-- AppImage: `chmod +x MonitorForge-1.0.3-linux-x86_64.AppImage`, then run it.
-- Debian package: `sudo apt install ./MonitorForge-1.0.3-linux-amd64.deb`, then launch MonitorForge from the applications menu.
+- AppImage: `chmod +x MonitorForge-1.0.4-linux-x86_64.AppImage`, then run it.
+- Debian package: `sudo apt install ./MonitorForge-1.0.4-linux-amd64.deb`, then launch MonitorForge from the applications menu.
 - Verify checksums with `sha256sum -c SHA256SUMS.txt` before installing.
 
 ## Overview
@@ -38,7 +38,7 @@ MonitorForge reads standard Linux system files (`/proc`, `/sys`) and `df` output
 
 ## Pro and sponsorship
 
-Planned architecture only in this release: no checkout, no wallet address, and no paid feature is required. Official details will be published by A.R.J when available.
+A Pro tier is planned architecture only in this release: no Pro checkout is configured yet, and no paid feature is required. To support A.R.J, tap the coffee icon — it opens the official donate page.
 
 ## Troubleshooting
 

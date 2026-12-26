@@ -8,5 +8,4 @@ contextBridge.exposeInMainWorld('monitorForge', {
   settingsSet: s => ipcRenderer.invoke('mf:settings-set', s),
   kill: (pid, signal, confirmed, comm) => ipcRenderer.invoke('mf:kill', { pid, signal, confirmed, comm }),
   exportHistory: (kind, history) => ipcRenderer.invoke('mf:export', { kind, history }),
-  openGithub: () => ipcRenderer.invoke('mf:open-github'),
 });

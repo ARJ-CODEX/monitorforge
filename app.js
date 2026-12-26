@@ -356,12 +356,6 @@ async function doExport(kind) {
   } catch (e) { toast('Export failed: ' + (e.message || e)); }
 }
 $('clearHistory').addEventListener('click', () => { history = []; drawCharts(); toast('History cleared.'); });
-$('githubBtn').addEventListener('click', async () => {
-  try {
-    const res = await api.openGithub();
-    if (res && !res.ok) toast('Could not open GitHub: ' + res.error);
-  } catch (e) { toast('Could not open GitHub: ' + (e.message || e)); }
-});
 $('guideBody').innerHTML = (window.MF_GUIDE || []).map(([t, b]) =>
   `<div class="guide-item"><h3>${esc(t)}</h3><p>${esc(b)}</p></div>`).join('');
 
@@ -418,10 +412,11 @@ function backLawConfirm({ title, body, keepLabel = 'Keep editing', discardLabel 
     overlay.setAttribute('aria-modal', 'true');
     overlay.setAttribute('aria-label', title);
     overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;display:flex;' +
-      'align-items:center;justify-content:center;padding:18px;box-sizing:border-box;' +
+      'align-items:center;justify-content:center;box-sizing:border-box;' +
+      'padding:18px 18px calc(18px + var(--arj-strip,82px));' +
       'background:rgba(0,0,0,.72)';
     const card = document.createElement('div');
-    card.style.cssText = 'box-sizing:border-box;width:min(440px,92vw);max-height:88vh;overflow:auto;' +
+    card.style.cssText = 'box-sizing:border-box;width:min(440px,92vw);max-height:100%;overflow:auto;' +
       'background:linear-gradient(160deg,#1c1a17,#0a0a0c 55%);color:#f5efe2;' +
       'border:1px solid #e8b33c;border-radius:16px;padding:22px;' +
       'box-shadow:0 18px 50px rgba(0,0,0,.65),inset 0 1px 0 rgba(255,255,255,.14);' +

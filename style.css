@@ -2,6 +2,7 @@
   --bg:#0a0a0c; --surface:#141418; --surface2:#1c1c22; --line:#2c2c34;
   --text:#f2e9d8; --muted:#b8ad97; --gold:#e8b33c; --gold2:#f6d27a;
   --red:#e0232e; --red2:#ff4d55; --ok:#7fc96b; --radius:14px;
+  --faint:#aa9c78; --ease:cubic-bezier(.22,.9,.28,1);
 }
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--text);
@@ -34,7 +35,7 @@ input[type=search]{flex:1;min-width:220px}
 .live.paused{background:var(--red);box-shadow:0 0 8px var(--red)}
 .drawer{position:fixed;top:0;left:0;bottom:0;width:264px;z-index:50;padding:76px 14px 18px;
   background:linear-gradient(180deg,#16161b,#0c0c0f);border-right:1px solid var(--line);
-  display:flex;flex-direction:column;gap:6px;animation:slideIn .22s ease}
+  display:flex;flex-direction:column;gap:6px;animation:slideIn .22s ease;overflow-y:auto;overflow-x:hidden}
 .drawer[hidden]{display:none}
 @keyframes slideIn{from{transform:translateX(-24px);opacity:0}to{transform:none;opacity:1}}
 .nav-item{text-align:left;background:transparent;border:1px solid transparent;color:var(--text);
@@ -42,8 +43,9 @@ input[type=search]{flex:1;min-width:220px}
 .nav-item:hover{background:var(--surface2)}
 .nav-item.active{background:var(--surface2);border-color:var(--gold);color:var(--gold2)}
 .drawer-foot{margin-top:auto;color:var(--muted);font-size:13px}
+.drawer-foot p{margin:10px 0 0;text-align:center}
 .scrim{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:40}
-main{max-width:1180px;margin:0 auto;padding:20px 18px 48px}
+main{max-width:1180px;margin:0 auto;padding:20px 18px 32px}
 .view{animation:fadeIn .25s ease}
 @keyframes fadeIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:14px;margin-bottom:16px}
@@ -81,8 +83,8 @@ td.name{white-space:normal;overflow-wrap:anywhere;min-width:150px}
 tbody tr{cursor:pointer}tbody tr:hover{background:var(--surface2)}
 tbody tr.selected{background:#26200f;outline:1px solid var(--gold)}
 .th-btn{background:none;border:none;color:var(--gold2);font:inherit;font-weight:700;cursor:pointer;padding:6px}
-.pill{display:inline-block;padding:2px 9px;border-radius:99px;border:1px solid var(--line);font-size:13px}
-.pill.mine{border-color:var(--gold);color:var(--gold2)}
+.footer bar{display:inline-block;padding:2px 9px;border-radius:99px;border:1px solid var(--line);font-size:13px}
+.footer bar.mine{border-color:var(--gold);color:var(--gold2)}
 .list-row{display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;
   padding:12px 0;border-bottom:1px solid var(--line)}
 .list-row:last-child{border-bottom:none}
@@ -96,7 +98,7 @@ tbody tr.selected{background:#26200f;outline:1px solid var(--gold)}
 .modal{background:var(--surface);border:1px solid var(--red);border-radius:16px;
   max-width:520px;width:100%;max-height:88vh;overflow:auto;padding:22px;animation:fadeIn .2s ease;overflow-wrap:anywhere}
 .modal h2{margin-top:0;color:var(--red2)}
-.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:70;
+.toast{position:fixed;left:50%;bottom:112px;transform:translateX(-50%);z-index:70;
   background:var(--surface2);border:1px solid var(--gold);color:var(--text);
   padding:12px 18px;border-radius:12px;max-width:min(92vw,560px);overflow-wrap:anywhere}
 .guide-item{padding:12px 0;border-bottom:1px solid var(--line)}
@@ -126,6 +128,39 @@ body{font-variant-numeric:lining-nums tabular-nums}
 .threshold-row>*{min-width:0}
 input[type=search]{min-width:min(220px,100%)}
 .btn{max-width:100%;overflow-wrap:anywhere}
-.pill{max-width:100%;overflow-wrap:anywhere}
+.footer bar{max-width:100%;overflow-wrap:anywhere}
 .topbar{flex-wrap:wrap}
 .top-actions{min-width:0}
+
+/* A.R.J links: GitHub, apps home, donate */
+.arj-links{display:flex;align-items:center;justify-content:center;gap:14px}
+.arj-links a{width:46px;height:46px;flex:none;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#f6d365;background:linear-gradient(160deg,#23232f,#101016);border:1px solid rgba(232,183,58,.55);box-shadow:0 8px 20px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,240,190,.28);transition:transform .18s var(--ease),border-color .18s}
+.arj-links a:hover{transform:translateY(-2px) scale(1.04);border-color:#e01e2b}
+.arj-links a:active{transform:scale(.93)}
+.arj-links svg{width:25px;height:25px;fill:currentColor}
+.arj-links img{width:100%;height:100%;object-fit:cover;display:block}
+.drawer-foot .arj-links{margin:14px 0 2px}
+@media(prefers-reduced-motion:reduce){.arj-links a{transition:none}}
+
+.arj-copy{margin:5px 0 0;text-align:center;color:var(--faint);font-size:11px;line-height:1.2;letter-spacing:.4px}
+/* Menu-only A.R.J links (user law 2026-12-26): the menu/sidebar is
+   always open on desktop (hidden overlay drawer on narrow), so no
+   bottom footer bar in any state; the one icon set + © A.R.J live
+   in the menu footer and the old reserved strip is reclaimed
+   (--arj-strip stays 0). */
+:root{--arj-strip:0px}
+html,body{height:100%}
+body{display:flex;flex-direction:column;height:100vh;overflow:hidden;padding-bottom:var(--arj-strip)}
+.topbar{flex:none}
+main{flex:1 1 auto;min-height:0;width:100%;overflow-y:auto;padding-bottom:32px;scrollbar-gutter:stable}
+.drawer{bottom:var(--arj-strip)}
+.drawer .nav-item,.drawer-foot{flex:none}
+.drawer-foot{padding-top:14px}
+.modal-wrap{padding-bottom:calc(18px + var(--arj-strip))}
+.modal{max-height:100%}
+.toast{bottom:calc(var(--arj-strip) + 14px)}
+
+body:has(.drawer:not([hidden])){--arj-strip:0px}
+body:has(.drawer:not([hidden]))
+/* Toast stays above the drawer-footer icons while the menu is open. */
+body:has(.drawer:not([hidden])) .toast{bottom:118px}

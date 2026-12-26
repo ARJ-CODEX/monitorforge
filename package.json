@@ -1,6 +1,6 @@
 {
   "name": "monitorforge",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "MonitorForge by A.R.J: Ubuntu system monitor with CPU, memory, disk, network, processes, history charts, and alerts.",
   "main": "main.js",
   "author": "A.R.J",
@@ -40,6 +40,8 @@
       "guide.js",
       "icon-192.png",
       "icon-512.png",
+      "arj-donate.webp",
+      "arj-home.webp",
       "LICENSE",
       "GUIDE.md"
     ],
