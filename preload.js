@@ -6,6 +6,10 @@ contextBridge.exposeInMainWorld('monitorForge', {
   processes: () => ipcRenderer.invoke('mf:processes'),
   settingsGet: () => ipcRenderer.invoke('mf:settings-get'),
   settingsSet: s => ipcRenderer.invoke('mf:settings-set', s),
-  kill: (pid, signal, confirmed, comm) => ipcRenderer.invoke('mf:kill', { pid, signal, confirmed, comm }),
+  kill: (pid, signal, confirmed, comm, startTicks) =>
+    ipcRenderer.invoke('mf:kill', { pid, signal, confirmed, comm, startTicks }),
   exportHistory: (kind, history) => ipcRenderer.invoke('mf:export', { kind, history }),
+  historyRange: range => ipcRenderer.invoke('mf:history-range', { range }),
+  topConsumers: () => ipcRenderer.invoke('mf:top-consumers'),
+  historyClear: () => ipcRenderer.invoke('mf:history-clear'),
 });

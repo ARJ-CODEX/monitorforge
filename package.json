@@ -1,7 +1,7 @@
 {
   "name": "monitorforge",
-  "version": "1.0.4",
-  "description": "MonitorForge by A.R.J: Ubuntu system monitor with CPU, memory, disk, network, processes, history charts, and alerts.",
+  "version": "1.0.5",
+  "description": "MonitorForge: Ubuntu system monitor with CPU, memory, disk, network, processes, history charts, and alerts.",
   "main": "main.js",
   "author": "A.R.J",
   "private": true,
@@ -64,12 +64,12 @@
       "category": "System",
       "icon": "icon-512.png",
       "maintainer": "A.R.J <ARJ-CODEX@users.noreply.github.com>",
-      "synopsis": "Ubuntu system monitor by A.R.J.",
-      "description": "MonitorForge by A.R.J: live CPU, memory, disk, network, processes, history charts, and threshold alerts for Ubuntu/Linux. https://github.com/ARJ-CODEX",
+      "synopsis": "Ubuntu system monitor. © A.R.J",
+      "description": "MonitorForge: live CPU, memory, disk, network, processes, history charts, and threshold alerts for Ubuntu/Linux. https://github.com/ARJ-CODEX",
       "desktop": {
         "entry": {
           "Name": "MonitorForge",
-          "Comment": "Ubuntu system monitor by A.R.J",
+          "Comment": "Ubuntu system monitor",
           "Categories": "System;Utility;Monitor;",
           "Keywords": "system;monitor;cpu;memory;processes;ubuntu;",
           "StartupWMClass": "MonitorForge"

@@ -11,7 +11,7 @@
 <header class="topbar">
   <button id="hamburger" class="icon-btn" aria-label="Open navigation menu" aria-expanded="false" aria-controls="drawer">☰</button>
   <img src="icon-192.png" alt="" class="logo">
-  <div class="titles"><h1>MonitorForge</h1><p id="subtitle">Ubuntu system monitor by A.R.J</p></div>
+  <div class="titles"><h1>MonitorForge</h1><p id="subtitle" dir="auto">Ubuntu system monitor</p></div>
   <div class="top-actions">
     <label class="sr" for="interval">Refresh interval</label>
     <select id="interval" aria-label="Refresh interval">
@@ -40,7 +40,17 @@
     <div class="cards" id="statCards" aria-live="off"></div>
     <div class="panel">
       <div class="panel-head"><h2>History</h2>
-        <div class="row-gap">
+        <div class="row-gap wrap">
+          <label class="sr" for="historyRange">History range</label>
+          <select id="historyRange" aria-label="History range">
+            <option value="live" selected>Live</option>
+            <option value="1h">Last hour</option>
+            <option value="24h">Last 24 hours</option>
+            <option value="7d">Last 7 days</option>
+            <option value="30d">Last 30 days</option>
+            <option value="90d">Last 90 days</option>
+            <option value="1y">Last year</option>
+          </select>
           <button class="btn ghost small" id="exportCsv">Export CSV</button>
           <button class="btn ghost small" id="exportJson">Export JSON</button>
           <button class="btn ghost small" id="clearHistory">Clear</button>
@@ -49,6 +59,7 @@
       <p class="legend"><span class="sw gold"></span>CPU % <span class="sw red"></span>Memory % <span class="muted" id="chartNote"></span></p>
       <canvas id="chartNet" height="110" aria-label="Network history chart" role="img"></canvas>
       <p class="legend"><span class="sw gold"></span>Download <span class="sw red"></span>Upload <span class="muted" id="netNote"></span></p>
+      <p class="muted small" id="historyStats" role="status">Live samples from this session. Longer ranges are saved on this device and survive restart: minute detail for 24 hours, hourly for 14 days, daily for a year.</p>
     </div>
     <div class="grid2">
       <div class="panel"><h2>Per-core CPU</h2><div id="cores"></div></div>
@@ -59,6 +70,9 @@
   </section>
 
   <section id="view-processes" class="view" hidden>
+    <div class="panel"><h2>Top consumers — last hour</h2>
+      <div id="topConsumers"><p class="muted">Collecting process samples…</p></div>
+      <p class="muted small">Average CPU across every sample in the last hour, with peak memory. Saved on this device, so it survives restart.</p></div>
     <div class="panel">
       <div class="panel-head"><h2>Processes</h2><span class="muted" id="procCount"></span></div>
       <div class="row-gap wrap">
@@ -82,6 +96,9 @@
 
   <section id="view-disks" class="view" hidden>
     <div class="panel"><h2>Disks</h2><div id="diskList"></div></div>
+    <div class="panel"><h2>Graphics</h2><div id="gpuList"><p class="muted">Checking graphics devices…</p></div></div>
+    <div class="panel"><h2>Drive health</h2><div id="smartList"><p class="muted">Checking drives…</p></div>
+      <p class="muted small">Drive SMART health needs a privileged tool. MonitorForge never requests administrator rights, so health is shown as unavailable rather than guessed.</p></div>
     <div class="panel"><h2>Network interfaces</h2><div id="netList"></div></div>
   </section>
 

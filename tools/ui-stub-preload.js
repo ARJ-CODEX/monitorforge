@@ -1,5 +1,5 @@
 'use strict';
-/* MonitorForge overflow-audit stub by A.R.J: hostile long labels, paths,
+/* MonitorForge overflow-audit stub (A.R.J): hostile long labels, paths,
    and oversized numbers so layout can be audited without system access. */
 const { contextBridge } = require('electron');
 const LONG = 'averylongunbrokenlabelthatmustneveroverflowitsframe0123456789abcdef';
@@ -10,7 +10,7 @@ const procs = [
     rss: 123456789012, memPercent: 99.9, state: 'R', threads: 99999, uid: 1000, ppid: 1, mine: true },
   { pid: 1234567, comm: HOSTILE, cmdline: '/usr/bin/' + LONG, cpuPercent: 88.8,
     rss: 987654321, memPercent: 12.3, state: 'S', threads: 1234, uid: 0, ppid: 1, mine: false },
-  { pid: 42, comm: 'mock-app', cmdline: '/usr/bin/mock', cpuPercent: 1.2,
+  { pid: 42, comm: 'mock-app', cmdline: '/usr/bin/mock', cpuPercent: null,
     rss: 12345678, memPercent: 0.4, state: 'S', threads: 8, uid: 1000, ppid: 1, mine: true },
 ];
 let settings = {
@@ -41,9 +41,14 @@ contextBridge.exposeInMainWorld('monitorForge', {
       { iface: LONG, rxRate: 12345678901, txRate: 9876543210,
         rxErrors: 123456789, txErrors: 987654321, rxDropped: 123456, txDropped: 654321,
         rxBytes: 123456789012345, txBytes: 98765432109876 },
-      { iface: 'wlan0', rxRate: 123456, txRate: 654321, rxErrors: 0, txErrors: 0,
+      { iface: 'wlan0', rxRate: null, txRate: null, rxErrors: 0, txErrors: 0,
         rxDropped: 0, txDropped: 0, rxBytes: 123456789, txBytes: 98765432 },
     ],
+    gpu: [{ name: 'card0-' + LONG, busyPercent: 87.5, vramUsed: 12345678901,
+      vramTotal: 17179869184, available: true },
+      { name: 'card1', busyPercent: null, vramUsed: null, vramTotal: null, available: false }],
+    blockDevices: [{ name: 'nvme0n1', model: LONG + ' SSD', sizeBytes: 512110190592,
+      rotational: false, smartAvailable: false }],
     alertLog: [
       { label: 'CPU usage ' + LONG, message: 'CPU reached 100% on ' + LONG + ' ' + HOSTILE,
         at: Date.now() },
@@ -55,5 +60,15 @@ contextBridge.exposeInMainWorld('monitorForge', {
   settingsSet: async s => { settings = s; return settings; },
   kill: async () => ({ ok: true }),
   exportHistory: async () => ({ ok: true, filePath: PATH }),
+  historyRange: async range => ({ ok: true, range, tier: 'hourly',
+    points: Array.from({ length: 48 }, (_, i) => ({ at: Date.now() - (47 - i) * 3600e3,
+      n: 1800, cpu: 40 + (i % 50), mem: 60, rx: 1234567, tx: 765432,
+      cpuMax: 99, memMax: 88 })),
+    buckets: 48, samples: 86400, avgCpu: 55.5, avgMem: 60, peakCpu: 99,
+    peakMem: 88, from: Date.now() - 47 * 3600e3, to: Date.now(), notice: '' }),
+  topConsumers: async () => ({ ok: true, samples: 1800, minutes: 60,
+    consumers: [{ comm: LONG, avgCpu: 42.5, peakRss: 12345678901, minutesSeen: 60 },
+      { comm: 'mock-app', avgCpu: 3.2, peakRss: 12345678, minutesSeen: 12 }] }),
+  historyClear: async () => ({ ok: true, cleared: true }),
   openGithub: async () => {},
 });

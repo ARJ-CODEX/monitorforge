@@ -1,5 +1,5 @@
 // MonitorForge process scanner (A.R.J). Reads /proc only; never signals.
-// Output: one JSON object per line: pid, comm, state, ppid, ticks, threads, rss, uid, cmdline.
+// Output: one JSON object per line: pid, comm, state, ppid, ticks, startTicks, threads, rss, uid, cmdline.
 use std::fs;
 
 fn esc(s: &str) -> String {
@@ -56,9 +56,9 @@ fn main() {
             })
             .unwrap_or_default();
         out.push_str(&format!(
-            "{{\"pid\":{},\"comm\":\"{}\",\"state\":\"{}\",\"ppid\":{},\"ticks\":{},\"threads\":{},\"rss\":{},\"uid\":{},\"cmdline\":\"{}\"}}\n",
+            "{{\"pid\":{},\"comm\":\"{}\",\"state\":\"{}\",\"ppid\":{},\"ticks\":{},\"startTicks\":{},\"threads\":{},\"rss\":{},\"uid\":{},\"cmdline\":\"{}\"}}\n",
             pid, esc(&comm), esc(&rest[0].chars().take(2).collect::<String>()),
-            num(1), ticks, num(17), rss, uid, esc(&cmdline)
+            num(1), ticks, num(19), num(17), rss, uid, esc(&cmdline)
         ));
     }
     print!("{}", out);

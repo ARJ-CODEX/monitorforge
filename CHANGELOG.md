@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.0.5 — 2026-12-27
+
+- Persistent long-term history, free and offline: minute detail for
+  24 hours, hourly averages for 14 days, daily averages for a year, peaks
+  kept, surviving restart in a small bounded local file. Range picker
+  (Live, hour, 24 hours, 7/30/90 days, year), average/peak summary in local
+  time, CSV/JSON export of the viewed range, confirmed clear of all history.
+- Per-process CPU/memory sparklines for the last hour and a top-consumers
+  ranking by average CPU with peak memory, saved across restart.
+- Graphics busy percent and video memory when the device exposes them,
+  honest unavailable state otherwise. Drive list with SMART health honestly
+  unavailable: MonitorForge never requests administrator rights.
+- Right-to-left and local-language process names/command lines render
+  faithfully with bidi-safe layout; the owner pill styling is repaired.
+- Removed the redundant author label from the interface; the A.R.J link
+  icons and © A.R.J remain in the menu footer.
+- Existing settings are preserved; history starts collecting from first run.
+- Honesty fixes: unreadable graphics/battery/root-disk values show as
+  unavailable instead of a fabricated 0; network peaks survive chart
+  downsampling; clearing history reports storage failure honestly; chart
+  time axis uses real timestamps with gaps broken; a reused process ID
+  never inherits another process's CPU delta.
+- More honesty fixes: unreadable video-memory usage, CPU, memory and
+  network rates show as unavailable instead of a fabricated 0, and such
+  samples never enter history; temperatures at or below 0 °C are shown;
+  exported history keeps network peaks; clearing history can no longer
+  race an autosave into a false success or a resurrected history.
+- Final honesty fixes: per-interface network rates, first-sample and
+  new-process CPU, and swap/cached memory show as unavailable instead
+  of a fabricated 0 when no measurement exists yet (a real measured
+  zero still shows 0); exported history keeps each bucket's sample
+  count so averages can be re-weighted and audited.
+
 ## 1.0.4 — 2026-12-26
 
 - A.R.J link icons in the app menu: GitHub, the A.R.J apps home and the coffee donate icon, with © A.R.J below them.

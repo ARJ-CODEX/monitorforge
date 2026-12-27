@@ -3,17 +3,39 @@ const $ = id => document.getElementById(id);
 const api = window.monitorForge;
 let settings = null, timer = null, paused = false, busy = false, refreshQueued = false;
 let history = [], lastSnap = null, procRows = [], procEngine = '', procTruncated = false;
+let historyRange = 'live', rangePoints = [], rangeMeta = null, rangeFetchAt = 0;
+const procSeries = new Map(); // pid|comm -> [{at,cpu,mem}] last hour, bounded
+let topConsumersAt = 0;
 let sortKey = 'cpu', sortDir = -1, selectedPid = null, pendingKill = null;
 let currentView = 'overview';
 /* CSP style-src 'self' blocks inline style attributes, so bar widths are
    carried in data-pct and applied through CSSOM as a custom property. */
-function paintBars() {
-  document.querySelectorAll('[data-pct]').forEach(el => {
-    const v = Math.min(100, Math.max(0, Number(el.dataset.pct) || 0));
-    el.style.setProperty('--pct', `${v}%`);
+function paintBar(el) {
+  const v = Math.min(100, Math.max(0, Number(el.dataset.pct) || 0));
+  el.style.setProperty('--pct', `${v}%`);
+}
+/* Only bars inside added nodes (or whose data-pct changed) are painted,
+   batched into one animation frame: observing the whole document and
+   repainting every bar on every mutation made the monitor itself heavy. */
+const pendingBars = new Set();
+let barFrame = 0;
+function queueBars(root) {
+  if (root.nodeType !== 1) return;
+  if (root.matches && root.matches('[data-pct]')) pendingBars.add(root);
+  if (root.querySelectorAll) root.querySelectorAll('[data-pct]').forEach(el => pendingBars.add(el));
+  if (!barFrame) barFrame = requestAnimationFrame(() => {
+    barFrame = 0;
+    for (const el of pendingBars) if (el.isConnected) paintBar(el);
+    pendingBars.clear();
   });
 }
-new MutationObserver(paintBars).observe(document.documentElement, { childList: true, subtree: true });
+new MutationObserver(mutations => {
+  for (const m of mutations) {
+    if (m.type === 'attributes') queueBars(m.target);
+    else m.addedNodes.forEach(queueBars);
+  }
+}).observe(document.documentElement,
+  { childList: true, subtree: true, attributes: true, attributeFilter: ['data-pct'] });
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
@@ -26,6 +48,7 @@ function fmtBytes(n) {
   return `${v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)} ${u[i]}`;
 }
 const fmtRate = n => fmtBytes(n) + '/s';
+const fmtRateOr = n => n == null ? 'unavailable' : fmtRate(n);
 function fmtUptime(sec) {
   sec = Math.max(0, Math.floor(sec || 0));
   const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
@@ -44,7 +67,8 @@ function showView(name) {
   document.querySelectorAll('.nav-item').forEach(b =>
     b.classList.toggle('active', b.dataset.view === name));
   closeDrawer();
-  if (name === 'overview') drawCharts();
+  if (name === 'overview') { loadRange(); drawCharts(); }
+  if (name === 'processes') loadTopConsumers(true);
 }
 function openDrawer() {
   $('drawer').hidden = false; $('scrim').hidden = false;
@@ -81,25 +105,40 @@ function renderSnap(s) {
   $('subtitle').textContent = `${s.hostname} · ${s.osName}`;
   $('engineNote').textContent = s.scanner === 'rust' ? 'Rust process scanner active' : 'JavaScript fallback scanner';
   $('statCards').innerHTML = [
-    card('CPU', s.cpuPercent + '%', `${s.coresCount} cores · load ${s.load.map(x => x.toFixed(2)).join(' ')}`, s.cpuPercent),
-    card('Memory', s.memPercent + '%', `${fmtBytes(s.memUsed)} of ${fmtBytes(s.memTotal)}`, s.memPercent),
-    card('Disk /', s.diskPercent + '%', 'root filesystem', s.diskPercent),
-    card('Network', fmtRate(s.rxRate + s.txRate), `↓ ${fmtRate(s.rxRate)}  ↑ ${fmtRate(s.txRate)}`, null),
-    card('Health', String(s.health), 'composite score / 100', s.health, true),
+    card('CPU', s.cpuPercent == null ? 'unavailable' : s.cpuPercent + '%',
+      s.cpuPercent == null ? 'CPU counters could not be read'
+        : `${s.coresCount} cores · load ${s.load.map(x => x.toFixed(2)).join(' ')}`, s.cpuPercent),
+    card('Memory', s.memPercent == null ? 'unavailable' : s.memPercent + '%',
+      s.memPercent == null ? 'memory counters could not be read'
+        : `${fmtBytes(s.memUsed)} of ${fmtBytes(s.memTotal)}`, s.memPercent),
+    card('Disk /', s.diskPercent == null ? 'unavailable' : s.diskPercent + '%',
+      s.diskPercent == null ? 'root filesystem could not be read' : 'root filesystem', s.diskPercent),
+    card('Network', s.rxRate == null || s.txRate == null ? 'unavailable'
+        : fmtRate(s.rxRate + s.txRate),
+      `↓ ${fmtRateOr(s.rxRate)}  ↑ ${fmtRateOr(s.txRate)}`, null),
+    card('Health', s.health == null ? 'unavailable' : String(s.health),
+      s.health == null ? 'needs CPU and memory readings' : 'composite score / 100', s.health, true),
     card('Uptime', fmtUptime(s.uptimeSec),
       [s.tempC != null ? s.tempC + ' °C' : 'no temp sensor',
-       s.batteryPercent != null ? `battery ${s.batteryPercent}%${s.charging ? ' charging' : ''}` : 'no battery'].join(' · '), null),
+       s.batteryPercent != null ? `battery ${s.batteryPercent}%${s.charging ? ' charging' : ''}` : 'battery unavailable'].join(' · '), null),
   ].join('');
   $('cores').innerHTML = (s.cores || []).map(c =>
     `<div class="core-row"><span>${esc(c.name)}</span>
-     <div class="bar${c.percent >= 90 ? ' hot' : ''}"><i data-pct="${c.percent}"></i></div>
-     <span>${c.percent}%</span></div>`).join('') || '<p class="muted">Per-core data unavailable.</p>';
+     ${c.percent == null ? '<span class="muted">unavailable</span>'
+       : `<div class="bar${c.percent >= 90 ? ' hot' : ''}"><i data-pct="${c.percent}"></i></div>
+     <span>${c.percent}%</span>`}</div>`).join('') || '<p class="muted">Per-core data unavailable.</p>';
   $('sysLine').textContent =
-    `${s.cpuModel} · kernel ${s.kernel} · ${s.arch} · swap ${fmtBytes(s.swapUsed)} of ${fmtBytes(s.swapTotal)} · cached ${fmtBytes(s.memCached)} · user ${s.user}`;
+    `${s.cpuModel} · kernel ${s.kernel} · ${s.arch} · ` +
+    (s.swapUsed == null || s.swapTotal == null ? 'swap unavailable'
+      : `swap ${fmtBytes(s.swapUsed)} of ${fmtBytes(s.swapTotal)}`) +
+    ' · ' + (s.memCached == null ? 'cached unavailable'
+      : `cached ${fmtBytes(s.memCached)}`) + ` · user ${s.user}`;
   renderDisks(s); renderAlerts(s);
-  history.push({ at: s.at, cpu: s.cpuPercent, mem: s.memPercent, rx: s.rxRate, tx: s.txRate });
-  if (history.length > 300) history = history.slice(-300);
-  if (currentView === 'overview') drawCharts();
+  if ([s.cpuPercent, s.memPercent, s.rxRate, s.txRate].every(v => v != null)) {
+    history.push({ at: s.at, cpu: s.cpuPercent, mem: s.memPercent, rx: s.rxRate, tx: s.txRate });
+    if (history.length > 300) history = history.slice(-300);
+  }
+  if (currentView === 'overview') { if (historyRange !== 'live') loadRange(); else drawCharts(); }
 }
 function renderDisks(s) {
   $('diskList').innerHTML = (s.disks || []).map(d =>
@@ -109,9 +148,25 @@ function renderDisks(s) {
      <strong>${d.percent}%</strong></div>`).join('') || '<p class="muted">No filesystems reported.</p>';
   $('netList').innerHTML = (s.nets || []).map(n =>
     `<div class="list-row"><div class="grow"><strong>${esc(n.iface)}</strong>
-     <div class="muted small">↓ ${fmtRate(n.rxRate)} · ↑ ${fmtRate(n.txRate)} · errors ${n.rxErrors + n.txErrors} · dropped ${n.rxDropped + n.txDropped}</div></div>
+     <div class="muted small">↓ ${fmtRateOr(n.rxRate)} · ↑ ${fmtRateOr(n.txRate)} · errors ${n.rxErrors + n.txErrors} · dropped ${n.rxDropped + n.txDropped}</div></div>
      <span class="muted">total ↓ ${fmtBytes(n.rxBytes)} · ↑ ${fmtBytes(n.txBytes)}</span></div>`).join('')
     || '<p class="muted">No network interfaces reported.</p>';
+  const gpu = s.gpu || [];
+  $('gpuList').innerHTML = gpu.length ? gpu.map(g =>
+    `<div class="list-row"><div class="grow"><strong class="bidi" dir="auto">${esc(g.name)}</strong>
+     <div class="muted small">${g.available
+       ? [g.busyPercent != null ? `busy ${g.busyPercent}%` : null,
+          g.vramTotal != null ? (g.vramUsed != null ? `video memory ${fmtBytes(g.vramUsed)} of ${fmtBytes(g.vramTotal)}` : `video memory ${fmtBytes(g.vramTotal)} total, used unavailable`) : null]
+         .filter(Boolean).join(' · ')
+       : 'Utilisation unavailable: this graphics device does not expose it to MonitorForge.'}</div>
+     ${g.busyPercent != null ? `<div class="bar${g.busyPercent >= 90 ? ' hot' : ''}"><i data-pct="${g.busyPercent}"></i></div>` : ''}
+     </div>${g.busyPercent != null ? `<strong>${g.busyPercent}%</strong>` : ''}</div>`).join('')
+    : '<p class="muted">No graphics device reported by this system. Utilisation is unavailable, not estimated.</p>';
+  const blocks = s.blockDevices || [];
+  $('smartList').innerHTML = blocks.length ? blocks.map(d =>
+    `<div class="list-row"><div class="grow"><strong class="bidi" dir="auto">${esc(d.model || d.name)}</strong>
+     <div class="muted small">${esc(d.name)}${d.sizeBytes ? ' · ' + fmtBytes(d.sizeBytes) : ''}${d.rotational === true ? ' · spinning disk' : d.rotational === false ? ' · solid-state' : ''} · SMART health unavailable without administrator rights</div></div></div>`).join('')
+    : '<p class="muted">No physical drives reported. SMART health is unavailable without administrator rights.</p>';
 }
 function renderAlerts(s) {
   const log = s.alertLog || [];
@@ -121,21 +176,34 @@ function renderAlerts(s) {
     : '<p class="muted">No alerts yet.</p>';
   if (s.newAlerts && s.newAlerts.length) toast(s.newAlerts[0].message);
 }
-function drawLine(ctx, data, max, color, w, h) {
-  if (data.length < 2) return;
-  ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath();
-  data.forEach((v, i) => {
-    const x = i / (Math.max(1, history.length - 1)) * (w - 8) + 4;
-    const y = h - 6 - Math.min(1, v / max) * (h - 16);
-    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+function activeSeries() { return historyRange === 'live' ? history : rangePoints; }
+/* X is real time (point timestamps), not point index, and long gaps
+   break the line: missing time must not compress into a false slope. */
+function drawLine(ctx, points, key, max, color, w, h, t0, t1) {
+  if (points.length < 2) return;
+  ctx.strokeStyle = color; ctx.lineWidth = 2;
+  const gaps = [];
+  for (let i = 1; i < points.length; i++) gaps.push(Math.max(0, points[i].at - points[i - 1].at));
+  const sorted = gaps.filter(g => g > 0).sort((a, b) => a - b);
+  const median = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
+  const breakGap = median ? median * 3 : Infinity;
+  ctx.beginPath();
+  points.forEach((p, i) => {
+    const x = t1 > t0 ? 4 + (p.at - t0) / (t1 - t0) * (w - 8) : 4;
+    const y = h - 6 - Math.min(1, (p[key] || 0) / max) * (h - 16);
+    if (i === 0 || gaps[i - 1] > breakGap) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   });
   ctx.stroke();
 }
 function drawCharts() {
-  for (const [id, series, max, note] of [
-    ['chartCpu', [history.map(h => h.cpu), history.map(h => h.mem)], 100, 'chartNote'],
-    ['chartNet', [history.map(h => h.rx), history.map(h => h.tx)],
-      Math.max(1024, ...history.map(h => Math.max(h.rx, h.tx))), 'netNote'],
+  const points = activeSeries();
+  const t0 = points.length ? points[0].at : 0;
+  const t1 = points.length ? points[points.length - 1].at : 0;
+  const netPeak = Math.max(1024,
+    ...points.map(h => Math.max(h.rxMax ?? h.rx, h.txMax ?? h.tx)));
+  for (const [id, keys, max, note] of [
+    ['chartCpu', ['cpu', 'mem'], 100, 'chartNote'],
+    ['chartNet', ['rx', 'tx'], netPeak, 'netNote'],
   ]) {
     const c = $(id); if (!c || !c.clientWidth) continue;
     const dpr = window.devicePixelRatio || 1;
@@ -144,12 +212,112 @@ function drawCharts() {
     const w = c.clientWidth, h = id === 'chartCpu' ? 150 : 110;
     ctx.strokeStyle = '#2c2c34'; ctx.lineWidth = 1;
     for (let i = 1; i < 4; i++) { ctx.beginPath(); ctx.moveTo(0, h * i / 4); ctx.lineTo(w, h * i / 4); ctx.stroke(); }
-    drawLine(ctx, series[0], max, '#e8b33c', w, h);
-    drawLine(ctx, series[1], max, '#ff4d55', w, h);
-    $(note).textContent = history.length < 2 ? 'collecting samples…'
-      : id === 'chartNet' ? `peak scale ${fmtRate(max)} · ${history.length} samples`
-      : `${history.length} samples`;
+    drawLine(ctx, points, keys[0], max, '#e8b33c', w, h, t0, t1);
+    drawLine(ctx, points, keys[1], max, '#ff4d55', w, h, t0, t1);
+    const span = points.length > 1
+      ? ` · ${new Date(t0).toLocaleString()} to ${new Date(t1).toLocaleString()} (local time)` : '';
+    $(note).textContent = points.length < 2
+      ? (historyRange === 'live' ? 'collecting samples…' : 'not enough saved history yet')
+      : id === 'chartNet' ? `peak scale ${fmtRate(max)} · ${points.length} points${span}`
+      : `${points.length} points${span}`;
   }
+}
+const RANGE_LABEL = { live: 'Live', '1h': 'Last hour', '24h': 'Last 24 hours',
+  '7d': 'Last 7 days', '30d': 'Last 30 days', '90d': 'Last 90 days', '1y': 'Last year' };
+async function loadRange(force = false) {
+  if (historyRange === 'live') {
+    rangePoints = []; rangeMeta = null;
+    $('historyStats').textContent =
+      'Live samples from this session. Longer ranges are saved on this device and survive restart: minute detail for 24 hours, hourly for 14 days, daily for a year.';
+    drawCharts(); return;
+  }
+  if (!force && Date.now() - rangeFetchAt < 30000) { drawCharts(); return; }
+  rangeFetchAt = Date.now();
+  try {
+    const res = await api.historyRange(historyRange);
+    if (!res.ok) throw new Error(res.error || 'history unavailable');
+    rangePoints = res.points || []; rangeMeta = res;
+    const fmtWhen = at => new Date(at).toLocaleString();
+    $('historyStats').textContent = res.samples
+      ? `${RANGE_LABEL[historyRange]} (${res.tier} averages, peaks kept): ` +
+        `CPU average ${res.avgCpu}%, peak ${res.peakCpu}% · memory average ${res.avgMem}%, ` +
+        `peak ${res.peakMem}% · network peak ↓ ${fmtRate(res.peakRx || 0)} ↑ ${fmtRate(res.peakTx || 0)} · ${res.samples} samples from ${fmtWhen(res.from)} to ${fmtWhen(res.to)} ` +
+        `(local time).${res.notice ? ' ' + res.notice : ''}`
+      : `No saved history in this range yet. Keep MonitorForge running and it will fill in; ` +
+        `history is stored only on this device.${res.notice ? ' ' + res.notice : ''}`;
+  } catch (e) {
+    rangePoints = [];
+    $('historyStats').textContent = 'Saved history could not be loaded: ' + (e.message || e);
+  }
+  drawCharts();
+}
+$('historyRange').addEventListener('change', e => {
+  historyRange = e.target.value; rangeFetchAt = 0; loadRange(true);
+});
+async function loadTopConsumers(force = false) {
+  if (!force && Date.now() - topConsumersAt < 30000) return;
+  topConsumersAt = Date.now();
+  try {
+    const res = await api.topConsumers();
+    const rows = (res && res.consumers) || [];
+    $('topConsumers').innerHTML = rows.length ? rows.map((c, i) =>
+      `<div class="consumer-row"><div class="grow"><strong>${i + 1}. <span class="bidi" dir="auto">${esc(c.comm)}</span></strong>
+       <div class="muted small">peak memory ${fmtBytes(c.peakRss)} · seen in ${c.minutesSeen} of ${res.minutes} minutes · ${res.samples} samples</div></div>
+       <strong>${c.avgCpu}% avg CPU</strong></div>`).join('')
+      : '<p class="muted">No process samples in the last hour yet. They are saved on this device as MonitorForge runs.</p>';
+  } catch (e) {
+    $('topConsumers').innerHTML =
+      `<p class="muted">Top consumers could not be loaded: ${esc(e.message || e)}</p>`;
+  }
+}
+/* Per-process sparkline series: only the heaviest processes plus the
+   selected one are tracked, capped in count and age, so the monitor
+   itself stays light on low-end hardware. */
+function recordProcSeries() {
+  const now = Date.now();
+  const ranked = procRows.slice().sort((a, b) =>
+    ((b.cpuPercent ?? -1) - (a.cpuPercent ?? -1)) || (b.rss - a.rss)).slice(0, 40);
+  const keep = new Set(ranked.map(r => r.pid + '|' + r.comm + '|' + (r.startTicks || 0)));
+  if (selectedPid != null) {
+    const sel = procRows.find(r => r.pid === selectedPid);
+    if (sel) keep.add(sel.pid + '|' + sel.comm + '|' + (sel.startTicks || 0));
+  }
+  for (const r of procRows) {
+    const key = r.pid + '|' + r.comm + '|' + (r.startTicks || 0);
+    if (!keep.has(key) || r.cpuPercent == null) continue;
+    let series = procSeries.get(key);
+    if (!series) { series = []; procSeries.set(key, series); }
+    series.push({ at: now, cpu: r.cpuPercent, mem: r.memPercent, rss: r.rss });
+    while (series.length && (series.length > 900 || series[0].at < now - 3600e3))
+      series.shift();
+  }
+  for (const [key, series] of procSeries) {
+    const pid = Number(key.split('|')[0]);
+    if ((!series.length || series[series.length - 1].at < now - 3600e3) &&
+        pid !== selectedPid) procSeries.delete(key);
+  }
+  while (procSeries.size > 64) {
+    const oldest = procSeries.keys().next().value;
+    if (Number(oldest.split('|')[0]) === selectedPid) break;
+    procSeries.delete(oldest);
+  }
+}
+function drawSpark(canvas, values, max, color) {
+  if (!canvas || !canvas.clientWidth) return;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = canvas.clientWidth * dpr; canvas.height = 64 * dpr;
+  const ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr);
+  const w = canvas.clientWidth, h = 64;
+  ctx.strokeStyle = '#2c2c34'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke();
+  if (values.length < 2) return;
+  ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath();
+  values.forEach((v, i) => {
+    const x = i / (values.length - 1) * (w - 8) + 4;
+    const y = h - 5 - Math.min(1, v / max) * (h - 12);
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  });
+  ctx.stroke();
 }
 
 /* Processes */
@@ -188,8 +356,8 @@ function renderProcs() {
   $('procBody').innerHTML = rows.slice(0, 300).map(r =>
     `<tr data-pid="${r.pid}" tabindex="0" class="${r.pid === selectedPid ? 'selected' : ''}"
        aria-label="Process ${esc(r.comm)} PID ${r.pid}">
-     <td class="name"><strong>${esc(r.comm)}</strong><div class="muted small">${esc((r.cmdline || '').slice(0, 110))}</div></td>
-     <td>${r.pid}</td><td>${r.cpuPercent}%</td>
+     <td class="name"><strong class="bidi" dir="auto">${esc(r.comm)}</strong><div class="muted small bidi" dir="auto">${esc((r.cmdline || '').slice(0, 110))}</div></td>
+     <td>${r.pid}</td><td>${r.cpuPercent == null ? 'unavailable' : r.cpuPercent + '%'}</td>
      <td>${fmtBytes(r.rss)}<div class="muted small">${r.memPercent}%</div></td>
      <td>${esc(STATE[r.state] || r.state)}</td><td>${r.threads}</td>
      <td><span class="pill${r.mine ? ' mine' : ''}">${r.mine ? 'You' : 'uid ' + (r.uid == null ? '?' : r.uid)}</span></td></tr>`).join('')
@@ -201,10 +369,12 @@ function renderProcs() {
   });
   const top = procRows.slice(0, 6);
   $('topProcs').innerHTML = top.map(r =>
-    `<div class="list-row"><div class="grow"><strong>${esc(r.comm)}</strong>
-     <span class="muted small">PID ${r.pid} · ${fmtBytes(r.rss)}</span></div><strong>${r.cpuPercent}%</strong></div>`).join('')
+    `<div class="list-row"><div class="grow"><strong class="bidi" dir="auto">${esc(r.comm)}</strong>
+     <span class="muted small">PID ${r.pid} · ${fmtBytes(r.rss)}</span></div><strong>${r.cpuPercent == null ? 'unavailable' : r.cpuPercent + '%'}</strong></div>`).join('')
     || '<p class="muted">No process data yet.</p>';
   restoreFocus($('procBody'), savedFocus);
+  recordProcSeries();
+  if (currentView === 'processes') loadTopConsumers();
   if (selectedPid != null) renderDetail();
 }
 function selectProc(pid) { selectedPid = pid; renderProcs(); }
@@ -214,10 +384,20 @@ function renderDetail() {
   if (!r) { el.hidden = true; delete el.dataset.sig; return; }
   el.hidden = false;
   const savedFocus = captureFocus(el);
-  const html = `<h2>${esc(r.comm)} <span class="muted">PID ${r.pid}</span></h2>
-    <p class="muted overflow-any">${esc(r.cmdline || '(no command line)')}</p>
+  const series = procSeries.get(r.pid + '|' + r.comm + '|' + (r.startTicks || 0)) || [];
+  const peakCpu = series.length ? Math.max(...series.map(x => x.cpu)) : r.cpuPercent;
+  const peakRss = series.length ? Math.max(...series.map(x => x.rss)) : r.rss;
+  const html = `<h2><span class="bidi" dir="auto">${esc(r.comm)}</span> <span class="muted">PID ${r.pid}</span></h2>
+    <p class="muted overflow-any bidi" dir="auto">${esc(r.cmdline || '(no command line)')}</p>
+    <div class="spark-wrap">
+      <div><h3>CPU — last hour (${series.length} samples, peak ${peakCpu == null ? 'unavailable' : peakCpu + '%'})</h3>
+        <canvas class="spark" id="sparkCpu" role="img" aria-label="CPU sparkline for ${esc(r.comm)}, peak ${peakCpu == null ? 'unavailable' : peakCpu + ' percent'}"></canvas></div>
+      <div><h3>Memory — last hour (peak ${fmtBytes(peakRss)})</h3>
+        <canvas class="spark" id="sparkMem" role="img" aria-label="Memory sparkline for ${esc(r.comm)}, peak ${fmtBytes(peakRss)}"></canvas></div>
+    </div>
+    ${series.length < 2 ? '<p class="muted small">Sparkline collecting samples for this process…</p>' : ''}
     <p>State: ${esc(STATE[r.state] || r.state)} · Parent PID: ${r.ppid} · Threads: ${r.threads} ·
-       CPU: ${r.cpuPercent}% · Memory: ${fmtBytes(r.rss)} (${r.memPercent}%) ·
+       CPU: ${r.cpuPercent == null ? 'unavailable' : r.cpuPercent + '%'} · Memory: ${fmtBytes(r.rss)} (${r.memPercent}%) ·
        Owner: ${r.mine ? 'you' : 'uid ' + (r.uid == null ? 'unknown' : r.uid)}</p>
     <div class="row-gap wrap">
       <button class="btn danger" id="killTerm">End process (SIGTERM)…</button>
@@ -228,13 +408,16 @@ function renderDetail() {
   if (el.dataset.sig === html) return; // unchanged: keep DOM, focus and clicks
   el.dataset.sig = html;
   el.innerHTML = html;
+  drawSpark($('sparkCpu'), series.map(x => x.cpu),
+    Math.max(100, peakCpu || 0), '#e8b33c');
+  drawSpark($('sparkMem'), series.map(x => x.mem), 100, '#ff4d55');
   restoreFocus(el, savedFocus);
   $('killTerm').addEventListener('click', () => askKill(r, 'SIGTERM'));
   $('killKill').addEventListener('click', () => askKill(r, 'SIGKILL'));
   $('detailClose').addEventListener('click', () => { selectedPid = null; el.hidden = true; delete el.dataset.sig; renderProcs(); });
 }
 function askKill(r, signal) {
-  pendingKill = { pid: r.pid, signal, comm: r.comm };
+  pendingKill = { pid: r.pid, signal, comm: r.comm, startTicks: r.startTicks || 0 };
   $('modalTitle').textContent = signal === 'SIGKILL' ? 'Force end process?' : 'End process?';
   $('modalBody').textContent =
     `${signal} will be sent to "${r.comm}" (PID ${r.pid}). ` +
@@ -258,10 +441,10 @@ $('modalCancel').addEventListener('click', closeModal);
 $('modalWrap').addEventListener('click', e => { if (e.target === $('modalWrap')) closeModal(); });
 $('modalConfirm').addEventListener('click', async () => {
   if (!pendingKill || !$('modalCheck').checked) return;
-  const { pid, signal, comm } = pendingKill;
+  const { pid, signal, comm, startTicks } = pendingKill;
   closeModal();
   try {
-    const res = await api.kill(pid, signal, true, comm);
+    const res = await api.kill(pid, signal, true, comm, startTicks);
     toast(res.ok ? `${signal} sent to ${comm} (PID ${pid}).` : res.error);
   } catch (e) { toast('Could not send signal: ' + (e.message || e)); }
   setTimeout(() => refresh(true), 600);
@@ -349,13 +532,34 @@ $('pauseBtn').addEventListener('click', () => {
 $('exportCsv').addEventListener('click', () => doExport('csv'));
 $('exportJson').addEventListener('click', () => doExport('json'));
 async function doExport(kind) {
-  if (history.length < 1) return toast('No history yet. Wait for a sample first.');
+  if (historyRange !== 'live') await loadRange(true);
+  const points = activeSeries();
+  if (points.length < 1)
+    return toast('No history in this range yet. Wait for samples first.');
   try {
-    const res = await api.exportHistory(kind, history);
+    const res = await api.exportHistory(kind, points);
     toast(res.ok ? `History exported to ${res.filePath}` : res.canceled ? 'Export cancelled.' : res.error);
   } catch (e) { toast('Export failed: ' + (e.message || e)); }
 }
-$('clearHistory').addEventListener('click', () => { history = []; drawCharts(); toast('History cleared.'); });
+$('clearHistory').addEventListener('click', async () => {
+  const confirmed = await backLawConfirm({
+    title: 'Clear all history?',
+    body: 'This deletes the live samples and the saved minute, hourly and daily history on this device, including top-consumer records. Settings are kept. This cannot be undone.',
+    keepLabel: 'Keep history', discardLabel: 'Clear history' });
+  if (!confirmed) return;
+  try {
+    const res = await api.historyClear();
+    if (res && res.cleared) {
+      history = []; rangePoints = []; procSeries.clear();
+      toast('History cleared.');
+    } else {
+      // Saved copy still exists: keep the screen truthful, no false success.
+      toast((res && res.error) || 'Saved history could not be cleared.');
+    }
+  } catch (e) { toast('Could not clear saved history: ' + (e.message || e)); }
+  rangeFetchAt = 0; topConsumersAt = 0;
+  loadRange(true); loadTopConsumers(true); drawCharts();
+});
 $('guideBody').innerHTML = (window.MF_GUIDE || []).map(([t, b]) =>
   `<div class="guide-item"><h3>${esc(t)}</h3><p>${esc(b)}</p></div>`).join('');
 

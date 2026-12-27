@@ -77,7 +77,7 @@ const noConfirm = core.validateKillRequest({pid:victim.pid,signal:'SIGTERM'}, pr
 check('kill without confirmation refused', !noConfirm.ok);
 let alive = true; try { process.kill(victim.pid, 0); } catch { alive=false; }
 check('victim still alive after refused kill', alive);
-const okReq = core.validateKillRequest({pid:victim.pid,signal:'SIGTERM',confirmed:true}, process.pid);
+const okReq = core.validateKillRequest({pid:victim.pid,signal:'SIGTERM',confirmed:true,comm:'node'}, process.pid);
 if (okReq.ok) process.kill(okReq.pid, okReq.signal);
 await sleep(500);
 alive = true; try { process.kill(victim.pid, 0); } catch { alive=false; }
@@ -88,7 +88,7 @@ await sleep(2000); // handler must be installed before SIGTERM under load
 process.kill(victim2.pid,'SIGTERM'); await sleep(400);
 alive = true; try { process.kill(victim2.pid,0); } catch { alive=false; }
 check('SIGTERM-ignoring process survives SIGTERM', alive);
-const k2 = core.validateKillRequest({pid:victim2.pid,signal:'SIGKILL',confirmed:true}, process.pid);
+const k2 = core.validateKillRequest({pid:victim2.pid,signal:'SIGKILL',confirmed:true,comm:'node'}, process.pid);
 if (k2.ok) { try { process.kill(k2.pid, k2.signal); } catch {} }
 await sleep(500);
 alive = true; try { process.kill(victim2.pid,0); } catch { alive=false; }
